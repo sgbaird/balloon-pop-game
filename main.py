@@ -1,3 +1,6 @@
+from dpi_awareness import make_dpi_aware
+make_dpi_aware()  # before any window: keeps text crisp under Windows display scaling
+
 import cv2
 import numpy as np
 import threading
