@@ -35,11 +35,24 @@ NET_SPEED = 1.2             # px/frame of net travel over those steps
 STOP_RATIO = 0.5            # or the speed drops below this fraction
 COOLDOWN = 0.35             # seconds between hits
 BG_RATE = 0.15
+# `--beach-mode bounce4`: punch balloons in four colours (measured 2026-12-14 against the projected white,
+# camera 0, ~5 m: hue/sat/val yellow 28/215/198, green 79/203/146, blue 114/237/133, red 178/226/140;
+# radius 11-12 px at 640x480, fill 0.91-0.95). A red shirt read hue 177 but fill 0.31, so roundness decides.
+MULTI_HUES = {"yellow": [(22, 38)], "green": [(62, 96)], "blue": [(100, 132)], "red": [(0, 7), (166, 180)]}
+MULTI_MIN_SAT = 110         # pixel saturation (the balloons read 200+, the projected white ~3)
+MULTI_MEAN_SAT = 140.0      # blob mean saturation
+MULTI_MEAN_VAL = 90.0       # blob mean brightness (blue and red read ~135; dark hair and clothes ~65)
+MULTI_MIN_FILL = 0.45       # rounder than the yellow mode's 0.3 (a motion-blurred ball still fills ~0.55)
+MULTI_DARK = 0.4            # brightest channel below this fraction of the wall's = not a balloon
 BG_RATE_FG = 0.03
 
 
 class BounceImpactDetector:
-    def __init__(self, screen_coords, frame_shape=(480, 640), **_):
+    def __init__(self, screen_coords, frame_shape=(480, 640), colors=None, **_):
+        # colors: None = the yellow beach ball; else names from MULTI_HUES (e.g. all four punch balloons)
+        self.colors = colors
+        self.hues = [w for c in colors for w in MULTI_HUES[c]] if colors else None
+        self.color_of = [c for c in colors for _ in MULTI_HUES[c]] if colors else None
         h, w = frame_shape[:2]
         self.size = (int(w * SCALE), int(h * SCALE))
         pts = (np.asarray(screen_coords, np.float32) * SCALE).astype(np.int32)
@@ -63,14 +76,18 @@ class BounceImpactDetector:
             a = cv2.contourArea(c)
             if MIN_AREA <= a <= MAX_AREA:
                 (x, y), r = cv2.minEnclosingCircle(c)
-                if BALL_RADIUS[0] <= r <= BALL_RADIUS[1] and a >= MIN_FILL * np.pi * r * r:
+                fill = MULTI_MIN_FILL if self.hues else MIN_FILL
+                if BALL_RADIUS[0] <= r <= BALL_RADIUS[1] and a >= fill * np.pi * r * r:
                     bx, by, bw, bh = cv2.boundingRect(c)
                     sel = raw[by:by + bh, bx:bx + bw]
                     if not sel.any():
                         continue
                     px = hsv[by:by + bh, bx:bx + bw][sel]
                     sat, val = float(px[:, 1].mean()), float(px[:, 2].mean())
-                    if sat >= MEAN_SAT and val >= MEAN_VAL and np.median(px[:, 0]) >= MEDIAN_HUE:
+                    if self.hues:
+                        if sat >= MULTI_MEAN_SAT and val >= MULTI_MEAN_VAL:
+                            out.append((x, y, r, sat, val))
+                    elif sat >= MEAN_SAT and val >= MEAN_VAL and np.median(px[:, 0]) >= MEDIAN_HUE:
                         out.append((x, y, r, sat, val))
         return out
 
@@ -87,12 +104,35 @@ class BounceImpactDetector:
         fg = (np.abs(f - self.bg).max(axis=2) > DIFF_THRESHOLD) & self.roi
         dark = f.mean(axis=2) < DARK * self.bg.mean(axis=2)
         hsv = cv2.cvtColor(f.astype(np.uint8), cv2.COLOR_BGR2HSV)
-        ball = (fg & ~dark & (hsv[..., 0] >= BALL_HUE[0]) & (hsv[..., 0] <= BALL_HUE[1])
-                & (hsv[..., 1] >= BALL_MIN_SAT))
-        m = cv2.morphologyEx(ball.astype(np.uint8) * 255, cv2.MORPH_CLOSE, self.k7)
-        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, self.k3)
+        if self.hues:
+            hue = hsv[..., 0]
+            in_hue = np.zeros(hue.shape, bool)
+            for lo, hi in self.hues:
+                in_hue |= (hue >= lo) & (hue <= hi)
+            # by the brightest channel: saturated green/blue/red have a low channel mean, so `dark` (by
+            # the mean) would call them shadow. Hair and dark clothes read below 0.3 of the white wall.
+            dim = f.max(axis=2) < MULTI_DARK * self.bg.max(axis=2)
+            ball = fg & ~dim & in_hue & (hsv[..., 1] >= MULTI_MIN_SAT)
+            # one mask per colour, so two balloons of different colours side by side stay two blobs
+            m = np.zeros(hue.shape, np.uint8)
+            blobs = []
+            for c in self.colors:
+                in_c = np.zeros(hue.shape, bool)
+                for lo, hi in MULTI_HUES[c]:
+                    in_c |= (hue >= lo) & (hue <= hi)
+                raw = ball & in_c
+                mc = cv2.morphologyEx(raw.astype(np.uint8) * 255, cv2.MORPH_CLOSE, self.k7)
+                mc = cv2.morphologyEx(mc, cv2.MORPH_OPEN, self.k3)
+                blobs += self._blobs(mc, raw, hsv)
+                m |= mc
+        else:
+            ball = (fg & ~dark & (hsv[..., 0] >= BALL_HUE[0]) & (hsv[..., 0] <= BALL_HUE[1])
+                    & (hsv[..., 1] >= BALL_MIN_SAT))
+        if not self.hues:
+            m = cv2.morphologyEx(ball.astype(np.uint8) * 255, cv2.MORPH_CLOSE, self.k7)
+            m = cv2.morphologyEx(m, cv2.MORPH_OPEN, self.k3)
+            blobs = self._blobs(m, ball, hsv)
         self.last_masks = (np.zeros_like(m), m)
-        blobs = self._blobs(m, ball, hsv)
         rate = np.where(fg[..., None], BG_RATE_FG, BG_RATE)
         self.bg = self.bg * (1 - rate) + f * rate
         self.tracks = [t for t in self.tracks if now - t[-1][0] <= TRACK_GAP]

@@ -112,6 +112,46 @@ The game's own background music is off with this theme, so music can play from e
 on the normal white background, with nothing near-black and no true yellow (coins and boxes are orange-gold),
 so the beach-ball detector does not mistake the decorations for a ball and its shadow.
 
+## Numbers and letters, and Super pop
+
+Three option rows sit under the game modes on the first menu, and work with every mode and theme:
+
+- **Learn** (`Off`, `1-9`, `abc`, `ABC`, `Mix`; or `python main.py --learn numbers|lower|upper|mix`): every
+  balloon carries a number or letter. Every 30 seconds a voice names one ("Find seven!", "Find lowercase bee!",
+  "Find capital bee!") and only those balloons pop. About half the balloons carry the answer and the rest
+  anything else from the set. A balloon keeps its label until it leaves the screen; after the answer changes,
+  new balloons carry it more often until about half of those on screen do. Hitting a different one pushes it
+  away, costs points, and the voice says what it was ("That's three. Find seven!"). The voice repeats the answer
+  every 10 seconds, and `R` repeats it at any time. Labels are underlined so 6/9, b/q and d/p read the right
+  way up. `Mix` leaves out letters that look the same in both cases (c, o, s, u, v, w, x, z) and l/I. The voice
+  is Windows' built-in one (`say` on macOS, `espeak` on Linux). Timing and odds are at the top of `learning.py`.
+
+  **Scoring:** a wrong hit costs the balloon's points times p / (1 − p), where p is the share of balloons on
+  screen with the answer: 1 point for a plain balloon when half are right, less when fewer are. So hitting at
+  random comes out even (in a simulated 20-minute game of random throws, within ±0.15 points per hit, +0.01 on
+  average over six runs). Scores stay whole numbers: each team's leftover fraction of a point carries over to
+  its next wrong hit. The same balloon can't cost points twice within a second. A ball that lands between
+  balloons hits the nearest one. Combos don't multiply points in this mode, and penalty balloons are off,
+  since the wrong numbers and letters play that part.
+- **Answer** (`Show`, `Hide`; or `--learn-hidden`): with `Show`, the answer is also written at the top of the
+  screen. With `Hide`, that box shows a loudspeaker instead, so players go by the voice alone.
+- **Super pop** (`Off`, `On`; or `--superpop`): a smiling star floats across the screen every 15-25 seconds.
+  Hitting it gives 10 seconds of Super pop (orange border, timer at the bottom): every hit also pops all
+  balloons within about 330 px of it, with an expanding ring. With the Halloween theme, the star out of a "?"
+  box gives Super pop too. With Learn on, Super pop pops only the balloons with the answer.
+
+The choices stay the same after "Play Again".
+
+## Ground
+
+The playing field starts 18% up from the bottom of the screen (`GROUND_FRACTION` in `game.py`). Below that is
+Mario-style ground, with a grass edge over brick-pattern dirt. Balloons rise out from behind it and can't be hit
+until their middle has cleared the grass. With the Halloween theme, the pipes stand on the ground and the spiky
+shell walks along it. The ground is drawn in orange-brown and green, away from the ball detectors' yellow.
+
+Every registered hit (camera or mouse) leaves a faint purple ring where it landed, fading over about ¾ of a
+second, so you can see where the camera thought the ball hit, even on a miss.
+
 ## Power-ups
 
 The game features several power-ups that appear during gameplay:

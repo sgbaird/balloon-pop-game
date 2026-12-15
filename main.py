@@ -535,6 +535,9 @@ def camera_processing(game_instance, event_queue):
         mode = beach_mode()
         if mode == "bounce":  # no shadow needed: the ball's own bounce (bounce_ball.py)
             beach_detector = BounceImpactDetector(SCREEN_COORDS, init_frame.shape)
+        elif mode == "bounce4":  # red, green, blue and yellow punch balloons, by their bounce
+            beach_detector = BounceImpactDetector(SCREEN_COORDS, init_frame.shape,
+                                                  colors=("yellow", "green", "blue", "red"))
         else:
             beach_detector = BeachBallImpactDetector(SCREEN_COORDS, init_frame.shape, strict=mode != "loose")
         logger.info(f"Ball type: beach ({mode}; blue/yellow trackers off)")

@@ -37,3 +37,34 @@ def ball_type(default="color"):
     """`--ball beach` (or BALLOON_BALL=beach) uses the beach-ball impact detector
     (beach_ball.py) instead of the blue/yellow colour trackers."""
     return str(_option("--ball", "BALLOON_BALL", default)).lower()
+
+
+def learn_mode(default="off"):
+    """`--learn numbers|lower|upper|mix` (or BALLOON_LEARN) starts with number/letter rounds
+    on (learning.py); the menu's "Learn" row changes it."""
+    value = str(_option("--learn", "BALLOON_LEARN", default)).lower()
+    return value if value in ("numbers", "lower", "upper", "mix") else "off"
+
+
+def _flag(flag, env, default):
+    """True for a bare `flag` (or `flag on`/`flag=1`), else the env variable, else default."""
+    args = sys.argv[1:]
+    value = _option(flag, env, None)
+    if value is None or value.startswith("--"):
+        if flag in args:
+            return True
+        return default if value is None else False
+    return str(value).lower() in ("1", "on", "true", "yes")
+
+
+def learn_hidden(default=False):
+    """`--learn-hidden` (or BALLOON_LEARN_HIDDEN=1) hides the round's number/letter, so
+    players go by the voice alone. The menu's "Answer" row changes it."""
+    return _flag("--learn-hidden", "BALLOON_LEARN_HIDDEN", default)
+
+
+def superpop(default=False):
+    """`--superpop` (or BALLOON_SUPERPOP=1) turns on Super stars: hitting one gives a few
+    seconds in which every hit also pops the balloons around it. The menu's "Super pop" row
+    changes it."""
+    return _flag("--superpop", "BALLOON_SUPERPOP", default)

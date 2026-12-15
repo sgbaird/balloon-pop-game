@@ -46,6 +46,7 @@ COIN_EDGE = (225, 120, 0)
 COIN_SHINE = (255, 225, 150)
 COIN_SIZE = 44
 COUNTER_POS = (90, HEIGHT - 80)
+GROUND_Y = HEIGHT   # top of the ground; game.py sets it (pipes, shells and items stand on it)
 
 GHOST_BODY = (236, 232, 255)
 GHOST_LINE = (140, 120, 205)
@@ -467,7 +468,7 @@ class Ghost:
         side = random.choice((-1, 1))
         self.x = random.uniform(200, WIDTH - 200) if first else (-self.size if side > 0 else WIDTH + self.size)
         self.vx = side * random.uniform(0.6, 1.4)
-        self.base_y = random.uniform(220, HEIGHT - 260)
+        self.base_y = random.uniform(220, min(HEIGHT - 260, GROUND_Y - 160))
         self.phase = random.uniform(0, 2 * math.pi)
         self.y = self.base_y
         self.shy = 0.0
@@ -567,7 +568,7 @@ class Shell:
         self.img = _shell_surface(self.size)
         self.dir = random.choice((-1, 1))
         self.x = -self.size if self.dir > 0 else WIDTH + self.size
-        self.y = random.uniform(HEIGHT * 0.5, HEIGHT - 220)
+        self.y = GROUND_Y - self.size * 0.42  # walks along the ground
         self.angle = 0.0
         self.hit = False
 
@@ -699,7 +700,7 @@ class PowerItem:
         self.vy = 0.0
         self.age = 0.0
         self.hit = False
-        self.floor = HEIGHT - 170
+        self.floor = min(HEIGHT - 170, GROUND_Y - self.SIZE * 0.5)
 
     def update(self, dt, now):
         self.age += dt
@@ -742,7 +743,7 @@ class Pipe:
 
     def __init__(self, x):
         self.x = x
-        self.top = HEIGHT - self.H
+        self.top = min(HEIGHT, GROUND_Y + 40) - self.H  # stands on the ground
         self.pumpkin = _pumpkin_surface(130)
         self.t = random.uniform(-6.0, -2.0)    # < 0: hidden; 0..0.5 up; 0.5..3.5 out; 3.5..4 down
         self.hit = False
@@ -817,6 +818,7 @@ class HalloweenLayer:
         self.items = []           # mushrooms and stars out of "?" boxes
         self.pipes = [Pipe(WIDTH * 0.33), Pipe(WIDTH * 0.67)]
         self.power, self.power_until = None, 0.0
+        self.on_star = None       # game.py: called when a star is caught (Super pop)
         self.combo, self.last_pop = 0, -10.0
         self.small_font = pygame.font.Font(None, 48)
         self.power_icons = {"mushroom": _mushroom_surface(70), "star": _star_surface(70)}
@@ -928,6 +930,8 @@ class HalloweenLayer:
                     self.shout("Super!" if it.kind == "mushroom" else "Star power!", it.x, it.y - 110,
                                MUSHROOM_CAP if it.kind == "mushroom" else STAR_EDGE)
                     self._play(self.power_sound)
+                    if it.kind == "star" and self.on_star is not None:
+                        self.on_star()
                 return True
         for box in self.boxes:
             if box.contains(x, y, radius, self.now):
@@ -994,9 +998,9 @@ class HalloweenLayer:
         for group in (self.spiders, self.ghosts, self.bats):
             for a in group:
                 a.draw(surface)
-        for p in self.pipes:
-            p.draw(surface)
-        if game_state in ("playing", "paused"):
+        if game_state in ("playing", "paused"):  # with the ground (the menus use the bottom)
+            for p in self.pipes:
+                p.draw(surface)
             for box in self.boxes:
                 box.draw(surface, self.now)
             for it in self.items:
@@ -1010,8 +1014,12 @@ class HalloweenLayer:
         for s in self.shouts:
             s.draw(surface)
         if game_state in ("playing", "paused", "end"):
-            draw_coin(surface, COUNTER_POS[0], COUNTER_POS[1], 64, math.sin(self.now * 3) * 0.6)
             txt = self.counter_font.render("x %d" % self.coin_count, True, COIN_EDGE)
+            pill = pygame.Rect(COUNTER_POS[0] - 50, COUNTER_POS[1] - 48, 120 + txt.get_width(), 96)
+            if self.power is not None:
+                pill.width += 300
+            pygame.draw.rect(surface, (255, 255, 255), pill, border_radius=24)  # readable on the ground
+            draw_coin(surface, COUNTER_POS[0], COUNTER_POS[1], 64, math.sin(self.now * 3) * 0.6)
             surface.blit(txt, txt.get_rect(midleft=(COUNTER_POS[0] + 45, COUNTER_POS[1] + 4)))
             if self.power is not None:  # which power is on, and its time left as a shrinking bar
                 icon = self.power_icons[self.power]
