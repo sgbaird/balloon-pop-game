@@ -215,6 +215,20 @@ A hit that misses but lands near a balloon pushes the balloon away (no points).
 
 Play with the room lights off. The detector relies on the ball's shadow on the projection being much darker than the wall; with the lights on, shadows wash out and lit clothing or hair near the wall can be mistaken for the ball and its shadow.
 
+### Playing with punch balloons
+
+`--beach-mode bounce4` (with `--ball beach`) is for punch balloons on rubber bands, one each in red, green, blue and
+yellow: `python main.py --camera 0 --ball beach --beach-mode bounce4 --learn numbers`. The detector finds the
+moment a vivid red, green, blue or yellow blob turns or stops at the wall and reports its colour; each colour has
+its own cooldown, so several players can punch at once. A punch balloon held on its band counts, since that is how
+they are played. The projected ("pop") balloons are pale with one colour each (outline and badge), so they can't pass
+for a punch balloon. Any punch pops any pop balloon; a punch of the same colour scores 3x with a flash in that colour,
+and with Learn on, the same colour and the called number or letter scores 15x with a whole-screen celebration.
+Balloons appear on the grass line, rise into the lower part of the screen (which players can reach), drift there
+for 10 seconds and then float away. A miss leaves balloons where they are. Thresholds were measured on Dec 14, 2026
+with camera 0 about 5 m from the wall; they are at the top of `bounce_ball.py`. Each camera hit is logged in
+`game.log` as popped, or missed with the distance to the nearest balloon.
+
 ### Poor ball detection
 - Adjust lighting conditions
 - Recalibrate the color detection system

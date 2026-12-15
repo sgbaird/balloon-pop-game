@@ -103,7 +103,7 @@ class SuperStar:
 
 # A ball counts as hitting a balloon within its radius + the ball's radius + this many px
 # (was 15; slightly more forgiving)
-HIT_PADDING = 25
+HIT_PADDING = 75 if beach_mode() == "bounce4" else 25  # bounce4: +50 px (Dec 14: ~110 misses within 100 px)
 
 # A faint ring marks every registered hit (camera or mouse) for this long
 HIT_MARK_FRAMES = 45
@@ -112,6 +112,11 @@ HIT_MARK_COLOR = (120, 45, 175)   # purple: not the ball detectors' yellow, not 
 # The playing field starts this far up from the bottom: balloons rise out of grass ground
 # drawn over the bottom GROUND_FRACTION of the screen, and can't be hit until they clear it.
 GROUND_FRACTION = 0.24       # (0.18 before 2026-12-14: low punches near the kids' heads should count)
+# bounce4: balloons rise into the band the kids can reach, hover and drift there, then float away.
+# (Dec 14: of ~2,000 punches none landed above y = 300; balloons rising straight up spent most of their
+# time out of reach.)
+DRIFT_TOP = 330              # highest a hovering balloon's centre goes
+DRIFT_SECONDS = 10           # hover this long, then float off the top
 SPAWN_GROW_FRAMES = 15       # a new balloon appears on the grass line and grows to full size in this many frames
 GROUND_Y = int(HEIGHT * (1 - GROUND_FRACTION))
 GRASS = (70, 175, 70)
@@ -964,6 +969,12 @@ class Balloon(pygame.sprite.Sprite):
             
         self.rect.bottom = GROUND_Y  # sits on the grass line (never inside the ground) and grows from there
         self.grow = 0                # frames since it appeared (SPAWN_GROW_FRAMES to full size)
+        # bounce4: hover in reach (see DRIFT_TOP) instead of rising straight off the screen
+        self.drift = BALLOON_SKIN is pale_balloon_skin
+        self.hover_y = random.uniform(DRIFT_TOP, GROUND_Y - BALLOON_SIZE * 0.75)
+        self.hover = 0
+        self.leaving = False
+        self.drift_vx = random.choice((-1, 1)) * random.uniform(0.6, 1.6)
         
         # Movement properties
         base_speed = random.randint(*speed_range)
@@ -1042,8 +1053,18 @@ class Balloon(pygame.sprite.Sprite):
         # Apply slow motion effect if active
         slow_factor = 0.5 if 'slow' in powerups else 1.0
         
-        # Update vertical position
-        self.rect.y -= self.speed * slow_factor
+        # Update vertical position (bounce4: rise to hover_y, hover and drift a while, then leave)
+        if getattr(self, "drift", False) and not self.leaving and self.rect.centery <= self.hover_y:
+            self.hover += 1
+            self.rect.y += int(round(math.sin(self.hover * 0.045) * 1.2))  # gentle bob
+            self.start_x += self.drift_vx * slow_factor
+            if self.start_x < 20 or self.start_x > WIDTH - BALLOON_SIZE - 20:
+                self.drift_vx = -self.drift_vx
+                self.start_x = min(max(self.start_x, 20), WIDTH - BALLOON_SIZE - 20)
+            if self.hover > DRIFT_SECONDS * FPS:
+                self.leaving = True
+        else:
+            self.rect.y -= self.speed * slow_factor
         
         # Apply horizontal wobble
         self.time += self.wobble_speed * slow_factor
@@ -3388,6 +3409,11 @@ class Game:
             if self.screen_fx_busy():
                 logger.info(f"Camera hit ({ball_color}) at ({x}, {y}) ignored: celebration flash")
                 return  # the celebration's flashes are not hits
+            if self.game_state != "playing":
+                # menus and the game-over screen: balloons don't pop (Halloween boxes may still react)
+                if self.halloween is not None:
+                    self.halloween.hit(x, y, detected_radius, self.game_state)
+                return
             if confirmed:
                 detected_radius = calibrated_radius = float(detected_radius)
     
