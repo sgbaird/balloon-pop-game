@@ -1,3 +1,6 @@
+from dpi_awareness import make_dpi_aware
+make_dpi_aware()  # before any window: keeps text crisp under Windows display scaling
+
 import pygame
 import random
 import sys
@@ -11,6 +14,7 @@ from typing import Dict, List, Tuple, Optional, Any
 
 from enhanced_effects import EffectsManager
 from game_analytics import GameAnalytics
+from camera_select import theme, learn_mode, learn_hidden, superpop, beach_mode
 
 # Configure logging
 logging.basicConfig(
@@ -33,6 +37,122 @@ GOLD = (255, 215, 0)
 PURPLE = (128, 0, 128)
 PINK = (255, 105, 180)
 BALLOON_SIZE = 200
+# A hit that misses but lands within NUDGE_REACH x a balloon's hit radius pushes it away
+NUDGE_REACH = 2.2
+NUDGE_SPEED = 30.0   # initial push, px/frame (total drift ~ NUDGE_SPEED / (1 - NUDGE_DECAY))
+NUDGE_DECAY = 0.9
+NUDGE_SOUND = "sound/nudge_whee.wav"
+TWIRL_TURNS = 1.5    # a pushed balloon spins this many turns and lands upside down...
+TWIRL_EASE = 0.12    # ...easing in at this rate per frame (about 0.8 s at 60 FPS)
+TWIRL_HOLD = 1.5     # seconds it floats upside down before flipping back upright
+# Occasional big, slower balloons: easier targets for younger players
+# Super pop (--superpop or the menu): a star floats across now and then; hitting it gives
+# SUPERPOP_SECONDS in which every hit also pops the balloons within SUPERPOP_RADIUS pixels
+# of it, with an expanding ring. The Halloween theme's star from a "?" box gives it too.
+SUPERPOP_RADIUS = 330
+SUPERPOP_SECONDS = 10
+SUPERSTAR_EVERY = (15.0, 25.0)   # seconds between stars, counted while no star or power is on
+SUPERSTAR_SIZE = 120
+SUPERSTAR_CROSS_SECONDS = 9.0    # time a star takes to float across the screen
+SUPERPOP_SOUND = "sound/chain_powerup.wav"
+SUPERPOP_GET_SOUND = "sound/powerup_sound.wav"
+SUPERPOP_RING_FRAMES = 24
+UI_PURPLE = (120, 45, 175)
+SUPERSTAR_FACE = (255, 140, 25)  # orange-gold: the ball detectors look for yellow
+SUPERSTAR_EDGE = (120, 45, 175)
+
+
+class SuperStar:
+    """The star that gives Super pop: floats across the screen on a wavy path."""
+
+    def __init__(self):
+        self.left_to_right = random.random() < 0.5
+        self.x = -SUPERSTAR_SIZE if self.left_to_right else WIDTH + SUPERSTAR_SIZE
+        self.base_y = random.uniform(HEIGHT * 0.3, HEIGHT * 0.65)
+        self.y = self.base_y
+        self.vx = (WIDTH + 2 * SUPERSTAR_SIZE) / (SUPERSTAR_CROSS_SECONDS * FPS)
+        if not self.left_to_right:
+            self.vx = -self.vx
+        self.t = 0
+
+    def update(self):
+        self.t += 1
+        self.x += self.vx
+        self.y = self.base_y + math.sin(self.t * 0.05) * 90
+
+    @property
+    def gone(self):
+        return self.x < -2 * SUPERSTAR_SIZE or self.x > WIDTH + 2 * SUPERSTAR_SIZE
+
+    def contains(self, x, y, pad):
+        return math.hypot(x - self.x, y - self.y) <= SUPERSTAR_SIZE * 0.55 + pad
+
+    def draw(self, surface):
+        r = SUPERSTAR_SIZE / 2 * (1.0 + 0.08 * math.sin(self.t * 0.2))
+        spin = self.t * 0.03
+        pts = []
+        for i in range(10):
+            a = -math.pi / 2 + spin + i * math.pi / 5
+            rr = r if i % 2 == 0 else r * 0.45
+            pts.append((self.x + math.cos(a) * rr, self.y + math.sin(a) * rr))
+        pygame.draw.polygon(surface, SUPERSTAR_FACE, pts)
+        pygame.draw.polygon(surface, SUPERSTAR_EDGE, pts, 5)
+        for ex in (-0.15, 0.15):  # eyes
+            pygame.draw.ellipse(surface, SUPERSTAR_EDGE,
+                                (self.x + ex * r - 5, self.y - r * 0.12 - 9, 10, 18))
+
+# A ball counts as hitting a balloon within its radius + the ball's radius + this many px
+# (was 15; slightly more forgiving)
+HIT_PADDING = 75 if beach_mode() == "bounce4" else 25  # bounce4: +50 px (Dec 14: ~110 misses within 100 px)
+
+# A faint ring marks every registered hit (camera or mouse) for this long
+HIT_MARK_FRAMES = 45
+HIT_MARK_COLOR = (120, 45, 175)   # purple: not the ball detectors' yellow, not near-black
+
+# The playing field starts this far up from the bottom: balloons rise out of grass ground
+# drawn over the bottom GROUND_FRACTION of the screen, and can't be hit until they clear it.
+GROUND_FRACTION = 0.24       # (0.18 before 2026-12-14: low punches near the kids' heads should count)
+# bounce4: balloons rise into the band the kids can reach, hover and drift there, then float away.
+# (Dec 14: of ~2,000 punches none landed above y = 300; balloons rising straight up spent most of their
+# time out of reach.)
+DRIFT_TOP = 330              # highest a hovering balloon's centre goes
+DRIFT_SECONDS = 10           # hover this long, then float off the top
+SPAWN_GROW_FRAMES = 15       # a new balloon appears on the grass line and grows to full size in this many frames
+GROUND_Y = int(HEIGHT * (1 - GROUND_FRACTION))
+GRASS = (70, 175, 70)
+GRASS_LIGHT = (125, 210, 105)
+GRASS_DARK = (40, 130, 55)
+DIRT = (205, 120, 60)          # orange-brown; hue well below the ball detectors' yellow
+DIRT_LINE = (160, 85, 45)
+DIRT_LIGHT = (230, 160, 105)
+_ground_cache = {}
+
+
+def draw_ground(surface):
+    """Mario-style ground: a scalloped grass edge on brick-pattern dirt, below GROUND_Y."""
+    if "img" not in _ground_cache:
+        h = HEIGHT - GROUND_Y
+        top = 30                                 # room for the grass bumps above GROUND_Y
+        img = pygame.Surface((WIDTH, h + top), pygame.SRCALPHA)
+        pygame.draw.rect(img, DIRT, (0, top + 30, WIDTH, h))
+        row_h, brick_w = 44, 110
+        for r, y in enumerate(range(top + 30, top + h, row_h)):
+            pygame.draw.line(img, DIRT_LINE, (0, y), (WIDTH, y), 4)
+            offset = 0 if r % 2 == 0 else brick_w // 2
+            for x in range(-offset, WIDTH, brick_w):
+                pygame.draw.line(img, DIRT_LINE, (x, y), (x, y + row_h), 4)
+                pygame.draw.circle(img, DIRT_LIGHT, (x + 22, y + 14), 4)
+        pygame.draw.rect(img, GRASS, (0, top, WIDTH, 34))
+        for x in range(0, WIDTH + 40, 40):       # scalloped top edge
+            pygame.draw.circle(img, GRASS, (x, top + 4), 22)
+            pygame.draw.circle(img, GRASS_LIGHT, (x - 6, top - 4), 8)
+        pygame.draw.line(img, GRASS_DARK, (0, top + 34), (WIDTH, top + 34), 5)
+        _ground_cache["img"] = img
+    surface.blit(_ground_cache["img"], (0, GROUND_Y - 30))
+
+
+BIG_BALLOON_CHANCE = 0.15
+BIG_BALLOON_SCALE = 1.6
 GAME_DURATION = 120  # seconds
 POP_DURATION = 8  # frames
 
@@ -46,8 +166,9 @@ DIFFICULTY_SETTINGS = {
 # Initialize pygame
 pygame.init()
 pygame.mixer.init()
-# Set the SDL window position to the projector monitor (adjust as needed)
-if os.name == 'nt':
+# Put the window on the projector when it is a second monitor (adjust as needed).
+# With a single or mirrored display, x=2000 would be off-screen, so leave it alone.
+if os.name == 'nt' and pygame.display.get_num_displays() > 1:
     os.environ['SDL_VIDEO_WINDOW_POS'] = "2000,0"
 
 # Load sound effects
@@ -58,7 +179,7 @@ try:
     POWERUP_SOUND = pygame.mixer.Sound("sound/pop_balloon.wav")  # Reuse existing sound
     COMBO_SOUND = pygame.mixer.Sound("sound/pop_red_ballon.wav")  # Reuse existing sound
     PENALTY_SOUND = pygame.mixer.Sound("sound/penalty_balloon.wav")  # Reuse existing sound
-except pygame.error as e:
+except (pygame.error, FileNotFoundError) as e:
     logger.error(f"Failed to load sound: {e}")
     # Create silent sound as fallback
     POP_GREEN = pygame.mixer.Sound(buffer=bytearray(44100))  # 1 second of silence
@@ -91,7 +212,7 @@ class SoundManager:
             sound = pygame.mixer.Sound(sound_file)
             self.sounds[sound_file] = sound
             return sound
-        except pygame.error as e:
+        except (pygame.error, FileNotFoundError) as e:
             logger.error(f"Could not load sound {sound_file}: {e}")
             # Create silent sound as fallback
             fallback = pygame.mixer.Sound(buffer=bytearray(22050))  # 0.5 seconds of silence
@@ -427,7 +548,7 @@ class PowerUp(pygame.sprite.Sprite):
             hourglass_img = pygame.transform.scale(hourglass_img, (icon_size, icon_size))
             icon_pos = (center[0] - icon_size // 2, center[1] - icon_size // 2)
             self.image.blit(hourglass_img, icon_pos)
-        except pygame.error:
+        except (pygame.error, FileNotFoundError):
             # Fallback to drawing clock hands
             # Hour hand
             hour_angle = math.pi / 6  # 30 degrees
@@ -484,7 +605,7 @@ class PowerUp(pygame.sprite.Sprite):
             magnet_img = pygame.transform.scale(magnet_img, (icon_size, icon_size))
             icon_pos = (center[0] - icon_size // 2, center[1] - icon_size // 2)
             self.image.blit(magnet_img, icon_pos)
-        except pygame.error:
+        except (pygame.error, FileNotFoundError):
             # Fallback to drawing a simple magnet
             # Draw magnet body
             magnet_width = self.size // 3
@@ -594,7 +715,7 @@ class PowerUp(pygame.sprite.Sprite):
             snowflake_img = pygame.transform.scale(snowflake_img, (icon_size, icon_size))
             icon_pos = (center[0] - icon_size // 2, center[1] - icon_size // 2)
             self.image.blit(snowflake_img, icon_pos)
-        except pygame.error:
+        except (pygame.error, FileNotFoundError):
             # Fallback to drawing snowflake
             for i in range(6):
                 angle = math.pi/3 * i
@@ -634,7 +755,7 @@ class PowerUp(pygame.sprite.Sprite):
             chain_img = pygame.transform.scale(chain_img, (icon_size, icon_size))
             icon_pos = (center[0] - icon_size // 2, center[1] - icon_size // 2)
             self.image.blit(chain_img, icon_pos)
-        except pygame.error:
+        except (pygame.error, FileNotFoundError):
             # Fallback to drawing chain links
             # Draw two interlocking circles as chain links
             link1_rect = pygame.Rect(
@@ -694,6 +815,40 @@ class PowerUp(pygame.sprite.Sprite):
             self.kill()
 
 
+# Set by Game for --theme halloween: f(color, balloon_type, size) -> character image
+BALLOON_SKIN = None
+
+
+def pale_balloon_skin(color, balloon_type, size):
+    """A pale grey balloon with a thin outline in its team colour, for `--beach-mode bounce4`.
+
+    The camera looks for vivid red, green, blue and yellow punch balloons there, so projected
+    balloons keep their colour to a thin outline: the large pale fill cannot pass for one."""
+    img = pygame.Surface((size, size), pygame.SRCALPHA)
+    body = pygame.Rect(int(size * 0.14), int(size * 0.04), int(size * 0.72), int(size * 0.82))
+    pygame.draw.line(img, (150, 150, 150), (size // 2, body.bottom), (size // 2 - 4, size - 1), 2)  # string
+    pygame.draw.polygon(img, (200, 200, 200), [(size // 2 - 7, body.bottom + 7), (size // 2 + 7, body.bottom + 7),
+                                               (size // 2, body.bottom - 3)])  # knot
+    pygame.draw.ellipse(img, (222, 222, 222), body)
+    pygame.draw.ellipse(img, tuple(color), body, max(6, size // 16))
+    pygame.draw.ellipse(img, (250, 250, 250), (body.x + body.w // 5, body.y + body.h // 7, body.w // 5, body.h // 4))  # shine
+    if balloon_type == "bonus":
+        pygame.draw.ellipse(img, (120, 120, 120), body.inflate(-body.w // 6, -body.h // 6), 3)
+    return img
+
+
+if beach_mode() == "bounce4" and theme() != "halloween":
+    BALLOON_SKIN = pale_balloon_skin
+
+# bounce4: each balloon also gets a punch-balloon colour (its outline), and a thrown punch
+# balloon pops only balloons of its own colour. The red/green team colour still does the scoring.
+PUNCH_RGB = {"red": (235, 40, 40), "green": (30, 200, 60), "blue": (40, 90, 245), "yellow": (240, 205, 20)}
+COLOR_MATCH_POINTS = 3     # a punch balloon popping a pop balloon of its own colour scores 3x
+MEGA_FRAMES = 90           # colour + number/letter match: whole-screen celebration
+MEGA_BUSY_FRAMES = 30      # ...whose first half second (the bright flash) camera hits wait out
+MATCH_FLASH_FRAMES = 35    # colour match: a whole-screen flash in that colour
+
+
 class Balloon(pygame.sprite.Sprite):
     """Standard balloon that moves upward"""
     def __init__(self, color, speed_range, balloon_type="normal"):
@@ -723,8 +878,11 @@ class Balloon(pygame.sprite.Sprite):
                 self.image, 
                 (BALLOON_SIZE, BALLOON_SIZE)
             )
-        except pygame.error as e:
-            logger.error(f"Failed to load balloon image: {e}")
+        except (pygame.error, FileNotFoundError) as e:
+            # Log once, not for every balloon (the png/ images are not in the repo)
+            if not getattr(Balloon, "_image_warning_logged", False):
+                logger.warning(f"Balloon image missing, drawing plain circles: {e}")
+                Balloon._image_warning_logged = True
             # Create a fallback balloon if image loading fails
             self.image = pygame.Surface(
                 (BALLOON_SIZE, BALLOON_SIZE), 
@@ -737,6 +895,12 @@ class Balloon(pygame.sprite.Sprite):
                 BALLOON_SIZE//2
             )
         
+
+        self.tint = random.choice(list(PUNCH_RGB)) if BALLOON_SKIN is pale_balloon_skin else None
+        if BALLOON_SKIN is not None:
+            self.image = BALLOON_SKIN(PUNCH_RGB[self.tint] if self.tint else color, balloon_type, BALLOON_SIZE)
+            if balloon_type == "bonus":
+                glow_color = None  # the skin draws its own star badge
 
         # Add special effects for bonus/penalty balloons
         if glow_color:
@@ -803,7 +967,14 @@ class Balloon(pygame.sprite.Sprite):
             # Green balloons on right side
             self.rect.x = random.randint(WIDTH // 2, WIDTH - BALLOON_SIZE)
             
-        self.rect.y = HEIGHT
+        self.rect.bottom = GROUND_Y  # sits on the grass line (never inside the ground) and grows from there
+        self.grow = 0                # frames since it appeared (SPAWN_GROW_FRAMES to full size)
+        # bounce4: hover in reach (see DRIFT_TOP) instead of rising straight off the screen
+        self.drift = BALLOON_SKIN is pale_balloon_skin
+        self.hover_y = random.uniform(DRIFT_TOP, GROUND_Y - BALLOON_SIZE * 0.75)
+        self.hover = 0
+        self.leaving = False
+        self.drift_vx = random.choice((-1, 1)) * random.uniform(0.6, 1.6)
         
         # Movement properties
         base_speed = random.randint(*speed_range)
@@ -828,10 +999,47 @@ class Balloon(pygame.sprite.Sprite):
         
         # Frozen state for freeze powerup
         self.frozen = False
+        # Push from a near miss (Game.nudge_nearby_balloons); decays to zero
+        self.nudge_vx = 0.0
+        self.nudge_vy = 0.0
+        # Twirl after a near miss (degrees; eases from angle toward target_angle)
+        self.angle = 0.0
+        self.target_angle = 0.0
+        self.spin_dir = 1
+        self.upside_timer = 0
+        self.size_scale = 1.0
         self.original_speed = self.speed
         # Store a copy of the original image for scaling effects
         self.original_image = self.image.copy()
-        
+        # Number/letter rounds (learning.py): the label, and the image before it was drawn on
+        self.label = None
+        self._unlabelled_image = None
+
+    def set_label(self, label, draw):
+        """Show `label` on the balloon, replacing any earlier one; draw(img, label, color) draws it."""
+        if self._unlabelled_image is None:
+            self._unlabelled_image = self.original_image.copy()
+        self.label = label
+        img = self._unlabelled_image.copy()
+        # bounce4: the badge ring takes the balloon's one colour, not the red/green team colour
+        draw(img, label, PUNCH_RGB[self.tint] if getattr(self, "tint", None) else self.color)
+        self.original_image = img
+
+    def make_big(self):
+        """Turn this into a big, slower balloon (easier to hit)."""
+        self.size_scale = BIG_BALLOON_SCALE
+        self.speed *= 0.8
+        self.original_speed = self.speed
+
+    def twirl(self, direction):
+        """Spin away from a near miss and land upside down; flips back upright later."""
+        self.spin_dir = 1 if direction >= 0 else -1
+        if self.upside_timer > 0:
+            self.target_angle += self.spin_dir * 360  # already twirling: one more turn
+        else:
+            self.target_angle = self.angle + self.spin_dir * 360 * TWIRL_TURNS
+        self.upside_timer = int(FPS * (0.8 + TWIRL_HOLD))
+
     def update(self, powerups=None):
         # Skip update if frozen
         if self.frozen:
@@ -845,12 +1053,30 @@ class Balloon(pygame.sprite.Sprite):
         # Apply slow motion effect if active
         slow_factor = 0.5 if 'slow' in powerups else 1.0
         
-        # Update vertical position
-        self.rect.y -= self.speed * slow_factor
+        # Update vertical position (bounce4: rise to hover_y, hover and drift a while, then leave)
+        if getattr(self, "drift", False) and not self.leaving and self.rect.centery <= self.hover_y:
+            self.hover += 1
+            self.rect.y += int(round(math.sin(self.hover * 0.045) * 1.2))  # gentle bob
+            self.start_x += self.drift_vx * slow_factor
+            if self.start_x < 20 or self.start_x > WIDTH - BALLOON_SIZE - 20:
+                self.drift_vx = -self.drift_vx
+                self.start_x = min(max(self.start_x, 20), WIDTH - BALLOON_SIZE - 20)
+            if self.hover > DRIFT_SECONDS * FPS:
+                self.leaving = True
+        else:
+            self.rect.y -= self.speed * slow_factor
         
         # Apply horizontal wobble
         self.time += self.wobble_speed * slow_factor
         self.rect.x = self.start_x + int(math.sin(self.time) * self.wobble)
+
+        # Near-miss push: drift away from the hit, then settle back into rising
+        if abs(self.nudge_vx) > 0.3 or abs(self.nudge_vy) > 0.3:
+            self.start_x += self.nudge_vx
+            self.rect.x += int(self.nudge_vx)
+            self.rect.y += int(self.nudge_vy)
+            self.nudge_vx *= NUDGE_DECAY
+            self.nudge_vy *= NUDGE_DECAY
         
         # Apply balloon magnet effect if active
         if powerups and 'magnet' in powerups:
@@ -880,17 +1106,29 @@ class Balloon(pygame.sprite.Sprite):
                 # Override normal wobble to create a direct path
                 self.start_x = self.rect.x
 
-        # ---  Apply giant effect to visually scale the balloon ---
-        if 'giant' in powerups:
-            scale = 1.5  # or a higher value if desired
-            new_size = int(BALLOON_SIZE * scale)
-            # Use the original image to avoid cumulative distortion
-            self.image = pygame.transform.scale(self.original_image, (new_size, new_size))
-            # Re-center the balloon so it doesn't jump around
-            self.rect = self.image.get_rect(center=self.rect.center)
+        # --- Size (big balloons, giant powerup) and twirl, from the original image ---
+        size = int(BALLOON_SIZE * self.size_scale * (1.5 if 'giant' in powerups else 1.0))
+        growing = getattr(self, "grow", SPAWN_GROW_FRAMES) < SPAWN_GROW_FRAMES
+        if growing:
+            self.grow += 1
+            g = self.grow / SPAWN_GROW_FRAMES
+            size = max(8, int(size * (0.15 + 0.85 * (1 - (1 - g) ** 3))))  # quick, then easing in
+        image = pygame.transform.scale(self.original_image, (size, size))
+        if self.angle != self.target_angle:
+            self.angle += (self.target_angle - self.angle) * TWIRL_EASE
+            if abs(self.target_angle - self.angle) < 1.0:
+                self.angle = self.target_angle
+        if self.upside_timer > 0:
+            self.upside_timer -= 1
+            if self.upside_timer == 0:
+                self.target_angle += self.spin_dir * 180  # flip back upright
+        if self.angle % 360 != 0:
+            image = pygame.transform.rotozoom(image, self.angle, 1.0)
+        self.image = image
+        if growing:  # grow upward from the grass line
+            self.rect = self.image.get_rect(midbottom=(self.rect.centerx, min(self.rect.bottom, GROUND_Y)))
         else:
-            # Optional: Reset to normal size if the giant powerup is not active.
-            self.image = pygame.transform.scale(self.original_image, (BALLOON_SIZE, BALLOON_SIZE))
+            # Re-center so the balloon doesn't jump around
             self.rect = self.image.get_rect(center=self.rect.center)
     
         
@@ -1347,6 +1585,8 @@ class Game:
                 logger.critical(f"Failed to create display surface: {window_e}")
                 raise
         
+        self.fullscreen = bool(self.actual_surface.get_flags() & pygame.FULLSCREEN)
+
         # Set window caption
         pygame.display.set_caption("Balloon Pop Game")
         
@@ -1391,12 +1631,35 @@ class Game:
             CooperativeMode()
         ]
         
+        # --theme halloween: coins, ghosts, bats and spiders; music comes from elsewhere
+        self.halloween = None
+        if theme() == "halloween":
+            import halloween
+            from halloween import HalloweenLayer, balloon_skin
+            halloween.GROUND_Y = GROUND_Y
+            global BALLOON_SKIN
+            self.halloween = HalloweenLayer()
+            BALLOON_SKIN = balloon_skin
         try:
+            if self.halloween is not None:
+                raise FileNotFoundError("Halloween theme: game music off")
             pygame.mixer.music.load("sound/background_sound.mp3")  # Use your audio file here
             pygame.mixer.music.set_volume(0.04)  # Adjust volume (0.0 to 1.0)
             pygame.mixer.music.play(-1)  # -1 means loop indefinitely
-        except pygame.error as e:
+        except (pygame.error, FileNotFoundError) as e:
             logger.error(f"Could not load background music: {e}")
+
+        # Number/letter rounds (learning.py) and Super pop; all also set from the menu
+        self.learn_kind = "off"
+        self.learn = None
+        self.learn_hidden = learn_hidden()
+        self.set_learn(learn_mode())
+        self.superpop = superpop()    # option: Super stars appear
+        self.reset_superpop()
+        self.hit_marks = []           # [x, y, radius, age in frames]: where hits landed
+        self.screen_fx = []           # whole-screen celebrations for colour (and number/letter) matches
+        if self.halloween is not None:  # the theme's star out of a "?" box gives Super pop too
+            self.halloween.on_star = self.grant_superpop
 
         # Ball detection tracking
         self.COOLDOWN_FRAMES = 12
@@ -1445,6 +1708,292 @@ class Game:
         # Dynamic difficulty adjustment
         self.difficulty_factor = 1.0
         
+    def set_learn(self, kind):
+        """Number/letter rounds: "numbers", "lower", "upper", "mix", or "off"."""
+        self.learn_kind = kind
+        if kind == "off":
+            self.learn = None
+        else:
+            from learning import LearnRounds
+            self.learn = LearnRounds(kind, FPS)
+            self.learn.hidden = self.learn_hidden
+
+    def set_learn_hidden(self, hidden):
+        """Hide the round's answer on screen, so players go by the voice alone."""
+        self.learn_hidden = hidden
+        if self.learn is not None:
+            self.learn.hidden = hidden
+
+    # ---- Super pop: a timed power from hitting a star
+    def reset_superpop(self):
+        self.superpop_frames = 0      # frames of Super pop left
+        self.superstars = []
+        self.next_superstar = random.uniform(*SUPERSTAR_EVERY) * 0.5 * FPS  # first one sooner
+        self.blasts = []              # Super pop rings: [x, y, age in frames]
+        self.last_blast_frame = -999
+
+    @property
+    def superpop_active(self):
+        return self.superpop_frames > 0
+
+    def grant_superpop(self):
+        """Hit a star: Super pop for SUPERPOP_SECONDS (more time if already on)."""
+        if not self.superpop:
+            return
+        self.superpop_frames = SUPERPOP_SECONDS * FPS
+        self.sound_manager.play(SUPERPOP_GET_SOUND, "powerup", volume_scale=1.2)
+        self.add_notification("SUPER POP!", SUPERSTAR_EDGE, duration=90, position=(WIDTH // 2, HEIGHT // 2))
+        from learning import shared_speaker
+        shared_speaker().say("Super pop!", interrupt=self.learn is None)
+
+    def update_superpop(self):
+        if self.superpop_frames > 0:
+            self.superpop_frames -= 1
+            if self.superpop_frames == 0:
+                self.add_notification("Super pop ended", (200, 200, 200))
+        for star in self.superstars:
+            star.update()
+        self.superstars = [s for s in self.superstars if not s.gone]
+        if self.superpop and not self.superstars and not self.superpop_active:
+            self.next_superstar -= 1
+            if self.next_superstar <= 0:
+                self.superstars.append(SuperStar())
+                self.next_superstar = random.uniform(*SUPERSTAR_EVERY) * FPS
+        for blast in self.blasts:
+            blast[2] += 1
+        self.blasts = [b for b in self.blasts if b[2] < SUPERPOP_RING_FRAMES]
+
+    def hit_superstar(self, x, y, pad):
+        """A ball or click at (x, y): True if it caught a Super star."""
+        for star in self.superstars:
+            if star.contains(x, y, pad):
+                self.superstars.remove(star)
+                self.effects_manager.add_explosion(int(star.x), int(star.y), SUPERSTAR_FACE, special=True, count=30)
+                self.grant_superpop()
+                return True
+        return False
+
+    def draw_superpop(self, surface):
+        """Stars, rings, and the power's time left (bottom centre)."""
+        for star in self.superstars:
+            star.draw(surface)
+        self.draw_blasts(surface)
+        if self.superpop_active:
+            left = self.superpop_frames / (SUPERPOP_SECONDS * FPS)
+            pulse = (math.sin(self.frame_count * 0.15) + 1) * 0.5
+            pygame.draw.rect(surface, SUPERSTAR_FACE, (0, 0, WIDTH, HEIGHT), int(6 + 6 * pulse))
+            pill = pygame.Rect(0, 0, 360, 90)
+            pill.midbottom = (WIDTH // 2, HEIGHT - 14)
+            pygame.draw.rect(surface, WHITE, pill, border_radius=20)
+            text = self.font.render("SUPER POP", True, SUPERSTAR_EDGE)
+            surface.blit(text, text.get_rect(midbottom=(WIDTH // 2, HEIGHT - 42)))
+            pygame.draw.rect(surface, (230, 220, 240), (WIDTH // 2 - 150, HEIGHT - 36, 300, 14), border_radius=7)
+            pygame.draw.rect(surface, SUPERSTAR_EDGE, (WIDTH // 2 - 150, HEIGHT - 36, int(300 * left), 14),
+                             border_radius=7)
+
+    def add_balloon(self, balloon):
+        """Add a new balloon, labelled when number/letter rounds are on."""
+        if self.learn is not None:
+            self.learn.label(balloon, self.balloons)
+        self.balloons.add(balloon)
+
+    def celebrate_match(self, balloon):
+        """Effects for popping this round's number/letter."""
+        x, y = balloon.rect.centerx, balloon.rect.centery
+        self.sound_manager.play("sound/bonus_balloon.wav", "balloon", volume_scale=1.3)
+        self.effects_manager.add_explosion(x, y, GOLD, special=True, count=45)
+        self.effects_manager.add_explosion(x, y, (150, 70, 220), special=True, count=30)
+        self.effects_manager.add_text_popup(balloon.label, x, y - 150, (120, 45, 175), font_size=150,
+                                            duration=70)
+        for _ in range(16):
+            angle = random.uniform(0, 2 * math.pi)
+            d = random.uniform(30, 110)
+            self.particles.append(StarParticle(x + d * math.cos(angle), y + d * math.sin(angle), GOLD,
+                                               size=random.uniform(4, 8), lifetime=random.randint(20, 35)))
+        self.screen_shake = max(self.screen_shake, 8)
+        self.learn.cheer()
+
+    def wrong_hit_penalty(self, balloon, learn):
+        """A wrong number/letter was hit: take points off that balloon's team (see
+        learning.LearnRounds.penalty: random hitting comes out even) and end its combo."""
+        team = "red" if balloon.color == RED else "green"
+        points = learn.penalty(balloon, self.balloons, team)
+        self.combo[team] = 0
+        self.player_stats[team]["misses"] += 1
+        if points <= 0:
+            return
+        if balloon.color == RED:
+            self.red_score -= points
+        else:
+            self.green_score -= points
+        self.effects_manager.add_score_popup(-points, balloon.rect.centerx, balloon.rect.centery - 50,
+                                             balloon.color)
+        self.sound_manager.play("sound/penalty_balloon.wav", "balloon", volume_scale=0.6)
+
+    def option_buttons(self):
+        """Menu rows under the game modes: (rect, option, value, caption, selected)."""
+        from learning import MENU_CHOICES
+        rows = [("learn", "Learn:", MENU_CHOICES, self.learn_kind),
+                ("hidden", "Answer:", [(False, "Show"), (True, "Hide")], self.learn_hidden),
+                ("superpop", "Super pop:", [(False, "Off"), (True, "On")], self.superpop)]
+        buttons = []
+        for r, (option, _, choices, current) in enumerate(rows):
+            y = self.option_row_y(r)
+            x = WIDTH // 2 - 230
+            for value, caption in choices:
+                buttons.append((pygame.Rect(x, y, 120, 60), option, value, caption, value == current))
+                x += 136
+        return rows, buttons
+
+    @staticmethod
+    def option_row_y(row):
+        """Top of the r-th option row on the first menu (under the game modes)."""
+        return HEIGHT // 2 + 225 + row * 72
+
+    def draw_option_rows(self, surface):
+        rows, buttons = self.option_buttons()
+        for r, (_, title, _, _) in enumerate(rows):
+            text = self.font.render(title, True, UI_PURPLE)
+            surface.blit(text, text.get_rect(midright=(WIDTH // 2 - 250, self.option_row_y(r) + 30)))
+        for rect, _, _, caption, selected in buttons:
+            pygame.draw.rect(surface, UI_PURPLE if selected else WHITE, rect, border_radius=10)
+            pygame.draw.rect(surface, UI_PURPLE, rect, 3, border_radius=10)
+            text = self.font.render(caption, True, WHITE if selected else UI_PURPLE)
+            surface.blit(text, text.get_rect(center=rect.center))
+
+    def click_option(self, pos):
+        """Menu click on a Learn / Super pop button. True if one was hit."""
+        _, buttons = self.option_buttons()
+        for rect, option, value, _, _ in buttons:
+            if rect.collidepoint(pos):
+                from learning import shared_speaker, CHOICE_WORDS
+                if option == "learn":
+                    self.set_learn(value)
+                    if value != "off":
+                        shared_speaker().say(CHOICE_WORDS[value], interrupt=True)
+                elif option == "hidden":
+                    self.set_learn_hidden(value)
+                    shared_speaker().say("Listen carefully!" if value else "Answer shown.", interrupt=True)
+                else:
+                    self.superpop = value
+                    if value:
+                        shared_speaker().say("Super stars!", interrupt=True)
+                self.sound_manager.play("sound/pop_balloon.wav", "ui")
+                return True
+        return False
+
+    def superpop_blast(self, x, y, popped, ball_color=None):
+        """While Super pop is on: add the balloons around (x, y) to `popped` (only this
+        round's answer when number/letter rounds are on) and start a ring."""
+        if not self.superpop_active:
+            return popped
+        self.blasts.append([x, y, 0])
+        self.sound_manager.play(SUPERPOP_SOUND, "balloon", volume_scale=0.8)
+        popped = list(popped)
+        for balloon in self.balloons:
+            if balloon in popped:
+                continue
+            if math.hypot(balloon.rect.centerx - x, balloon.rect.centery - y) > SUPERPOP_RADIUS:
+                continue
+            if balloon.rect.centery > GROUND_Y:
+                continue
+            if self.learn is None or self.learn.accepts(balloon):
+                popped.append(balloon)
+        return popped
+
+    @staticmethod
+    def colour_match(balloon, punch):
+        """bounce4: the punch balloon's colour is the pop balloon's colour."""
+        tint = getattr(balloon, "tint", None)
+        return tint is not None and tint == punch
+
+    # ---- whole-screen celebrations for matches
+    def start_screen_fx(self, kind, balloon, color):
+        self.screen_fx.append({"kind": kind, "x": balloon.rect.centerx, "y": balloon.rect.centery,
+                               "color": color, "label": getattr(balloon, "label", None) or "", "age": 0})
+
+    def screen_fx_busy(self):
+        """A mega celebration is on: its flashes must not count as camera hits."""
+        return any(fx["kind"] == "mega" and fx["age"] < MEGA_BUSY_FRAMES for fx in self.screen_fx)
+
+    def draw_screen_fx(self, surface):
+        w, h = surface.get_size()
+        keep = []
+        for fx in self.screen_fx:
+            fx["age"] += 1
+            r, g, b = fx["color"]
+            if fx["kind"] == "flash":
+                t = fx["age"] / MATCH_FLASH_FRAMES
+                if t >= 1:
+                    continue
+                layer = pygame.Surface((w, h), pygame.SRCALPHA)
+                layer.fill((r, g, b, int(70 * (1 - t))))
+                pygame.draw.rect(layer, (r, g, b, int(220 * (1 - t))), layer.get_rect(), int(70 * (1 - t)) + 8)
+                surface.blit(layer, (0, 0))
+            else:  # mega
+                t = fx["age"] / MEGA_FRAMES
+                if t >= 1:
+                    continue
+                cx, cy = fx["x"], fx["y"]
+                layer = pygame.Surface((w, h), pygame.SRCALPHA)
+                if t < 0.35:
+                    layer.fill((r, g, b, int(120 * (1 - t / 0.35))))
+                # spinning rays from the popped balloon to beyond the screen
+                spin = fx["age"] * 0.05
+                for i in range(16):
+                    a0 = spin + i * 2 * math.pi / 16
+                    pts = [(cx, cy)] + [(cx + 3000 * math.cos(a0 + d), cy + 3000 * math.sin(a0 + d)) for d in (-0.06, 0.06)]
+                    col = (r, g, b) if i % 2 else (255, 215, 0)
+                    pygame.draw.polygon(layer, col + (int(80 * (1 - t)),), pts)
+                # rings sweeping out across the whole wall
+                for i in range(4):
+                    rad = int(((t * 1.6 + i * 0.25) % 1.0) * 2300)
+                    if rad > 10:
+                        pygame.draw.circle(layer, (255, 255, 255, int(150 * (1 - t))), (cx, cy), rad, 28)
+                        pygame.draw.circle(layer, (r, g, b, int(200 * (1 - t))), (cx, cy), rad, 14)
+                surface.blit(layer, (0, 0))
+                # the character, growing in the middle of the screen
+                if fx["label"]:
+                    grow = min(1.0, fx["age"] / 18)
+                    size = int(160 + 360 * (1 - (1 - grow) ** 3))
+                    font = pygame.font.Font(None, size)
+                    alpha = 255 if t < 0.7 else int(255 * (1 - (t - 0.7) / 0.3))
+                    for off, col in (((8, 8), (40, 20, 70)), ((0, 0), (r, g, b))):
+                        glyph = font.render(fx["label"], True, col)
+                        glyph.set_alpha(alpha)
+                        surface.blit(glyph, glyph.get_rect(center=(w // 2 + off[0], h // 2 + off[1])))
+                # fireworks around the screen
+                if fx["age"] % 9 == 1 and fx["age"] < MEGA_FRAMES * 0.7:
+                    fx_x, fx_y = random.randint(150, w - 150), random.randint(120, int(h * 0.7))
+                    self.effects_manager.add_explosion(fx_x, fx_y, random.choice([(r, g, b), GOLD, (255, 255, 255)]),
+                                                       special=True, count=40)
+            keep.append(fx)
+        self.screen_fx = keep
+
+    def mark_hit(self, x, y, radius):
+        """Show a faint ring where a hit was registered."""
+        self.hit_marks.append([float(x), float(y), max(20, int(radius)), 0])
+
+    def draw_hit_marks(self, surface):
+        for x, y, r, age in self.hit_marks:
+            t = age / HIT_MARK_FRAMES
+            alpha = int(150 * (1 - t))
+            ring_r = int(r * (1 + 0.4 * t))
+            size = ring_r * 2 + 8
+            mark = pygame.Surface((size, size), pygame.SRCALPHA)
+            c = size // 2
+            pygame.draw.circle(mark, (*HIT_MARK_COLOR, alpha), (c, c), ring_r, 3)
+            pygame.draw.circle(mark, (*HIT_MARK_COLOR, alpha), (c, c), 5)
+            surface.blit(mark, (int(x) - c, int(y) - c))
+
+    def draw_blasts(self, surface):
+        for x, y, age in self.blasts:
+            t = age / SUPERPOP_RING_FRAMES
+            radius = int(SUPERPOP_RADIUS * min(1.0, 0.25 + t * 1.2))
+            width = max(2, int(14 * (1 - t)))
+            pygame.draw.circle(surface, (235, 115, 20), (int(x), int(y)), radius, width)
+            pygame.draw.circle(surface, UI_PURPLE, (int(x), int(y)), max(1, int(radius * 0.7)), max(2, width // 2))
+
     def load_ball_calibration(self):
         """Load ball calibration data with error handling."""
         try:
@@ -1517,6 +2066,8 @@ class Game:
                         ["bonus", "penalty"], 
                         weights=[0.7, 0.3]
                     )[0]
+                    if self.learn is not None and balloon_type == "penalty":
+                        balloon_type = "normal"  # the wrong numbers/letters are the penalty
                     
                 # Adjust speed range based on difficulty progression
                 min_speed, max_speed = settings['speed_range']
@@ -1526,8 +2077,10 @@ class Game:
                 )
                 
                 balloon = Balloon(RED, adjusted_speed, balloon_type)
+                if balloon_type == "normal" and random.random() < BIG_BALLOON_CHANCE:
+                    balloon.make_big()
                 
-            self.balloons.add(balloon)
+            self.add_balloon(balloon)
                 
         # Spawn green balloons if needed
         if green_count < max_per_color:
@@ -1541,6 +2094,8 @@ class Game:
                         ["bonus", "penalty"], 
                         weights=[0.7, 0.3]
                     )[0]
+                    if self.learn is not None and balloon_type == "penalty":
+                        balloon_type = "normal"  # the wrong numbers/letters are the penalty
                     
                 # Adjust speed range based on difficulty progression
                 min_speed, max_speed = settings['speed_range']
@@ -1550,12 +2105,22 @@ class Game:
                 )
                 
                 balloon = Balloon(GREEN, adjusted_speed, balloon_type)
+                if balloon_type == "normal" and random.random() < BIG_BALLOON_CHANCE:
+                    balloon.make_big()
                 
-            self.balloons.add(balloon)
+            self.add_balloon(balloon)
             
         # Occasionally spawn powerups - managed by PowerupManager
         if self.powerup_manager:
             self.powerup_manager.update(self)
+
+    def set_fullscreen(self, enabled):
+        """Switch between fullscreen and a resizable window (rendering scales to the surface)."""
+        if enabled:
+            self.actual_surface = pygame.display.set_mode((WIDTH, HEIGHT), pygame.FULLSCREEN)
+        else:
+            self.actual_surface = pygame.display.set_mode((1280, 720), pygame.RESIZABLE)
+        self.fullscreen = enabled
 
     def handle_events(self): 
         """
@@ -1566,13 +2131,28 @@ class Game:
         if not pygame.get_init():
             pygame.init()
         for event in pygame.event.get():
-            if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
+            if event.type == pygame.QUIT:
                 return False
-            
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                self.set_fullscreen(not self.fullscreen)
+                continue
+            # ESC leaves fullscreen first. In a window it pauses/resumes during play;
+            # elsewhere (menus, results) it quits.
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                if self.fullscreen:
+                    self.set_fullscreen(False)
+                    continue
+                if self.game_state not in ("playing", "paused"):
+                    return False
+
             # Pause event handling
             if event.type == pygame.KEYDOWN:
+                # R says this round's number/letter again
+                if event.key == pygame.K_r and self.game_state == "playing" and self.learn is not None:
+                    self.learn.repeat()
+
                 # Pause toggle
-                if event.key == pygame.K_p:
+                if event.key in (pygame.K_p, pygame.K_ESCAPE):
                     if self.game_state == "playing":
                         self.game_state = "paused"
                     elif self.game_state == "paused":
@@ -1614,9 +2194,11 @@ class Game:
                 
                 # Existing click handlers for other game states
                 if self.game_state == "mode_select":
-                    # Handle mode selection
+                    if self.click_option(pos):  # Learn / Super pop rows
+                        continue
+                    # Handle mode selection (same rectangles as Draw_mode_select_screen)
                     for i, mode in enumerate(self.available_modes):
-                        rect = pygame.Rect(WIDTH // 2 - 200, HEIGHT // 2 - 150 + i * 80, 400, 60)
+                        rect = pygame.Rect(WIDTH // 2 - 200, HEIGHT // 2 - 120 + i * 80, 400, 60)
                         if rect.collidepoint(pos):
                             self.selected_mode = i
                             self.game_mode = self.available_modes[i]
@@ -1653,16 +2235,36 @@ class Game:
                     self.pop_animations.empty()
                     self.active_powerups = {}
                     self.notifications = []
-                    
+                    self.hit_marks = []
+                    self.reset_superpop()
+                    if self.learn is not None:
+                        self.learn.start(self)
+
                     # Play sound
                     self.sound_manager.play("sound/pop_balloon.wav", "ui")
-                    
+
                 elif self.game_state == "playing":
-                    # Process clicks on balloons during play.
-                    for balloon in self.balloons:
-                        if balloon.rect.collidepoint(pos):
-                            self.pop_balloon(balloon, "mouse")
-                            break
+                    # Process clicks on balloons during play. With number/letter rounds on,
+                    # only this round's answer pops; Super pop also pops the ones around.
+                    self.mark_hit(pos[0], pos[1], 30)
+                    if self.hit_superstar(pos[0], pos[1], 10):
+                        continue
+                    direct, wrong = [], []
+                    under = [b for b in self.balloons if b.rect.collidepoint(pos) and b.rect.centery <= GROUND_Y]
+                    if under:
+                        nearest = min(under, key=lambda b: math.hypot(b.rect.centerx - pos[0], b.rect.centery - pos[1]))
+                        if self.learn is not None and not self.learn.accepts(nearest):
+                            wrong.append(nearest)
+                        else:
+                            direct.append(nearest)
+                    popped = self.superpop_blast(pos[0], pos[1], direct)
+                    for balloon in popped:
+                        self.pop_balloon(balloon, "mouse")
+                    if not direct:
+                        extra = self.halloween is not None and self.halloween.hit(pos[0], pos[1], 10, self.game_state)
+                        if wrong and not extra and not popped:
+                            self.learn.wrong_hit(wrong[0], self)
+                            self.nudge_nearby_balloons(pos[0], pos[1], 10)
                             
                     # Process clicks on powerups
                     for powerup in self.powerups:
@@ -1674,14 +2276,25 @@ class Game:
                     # Check for restart button
                     restart_rect = pygame.Rect(WIDTH//2 - 150, HEIGHT//2 + 150, 300, 60)
                     if restart_rect.collidepoint(pos):
-                        # Reset the game
+                        # Reset the game. __init__ clears event_queue, which main.py
+                        # sets once; keep it or the camera's hits are never read.
+                        # Keep the menu's Learn and Super pop choices too.
+                        event_queue = self.event_queue
+                        learn_kind, hidden, super_on = self.learn_kind, self.learn_hidden, self.superpop
                         self.__init__()
+                        self.event_queue = event_queue
+                        self.set_learn_hidden(hidden)
+                        if learn_kind != self.learn_kind:
+                            self.set_learn(learn_kind)
+                        self.superpop = super_on
                         self.game_state = "mode_select"
                         # Play sound
                         self.sound_manager.play("sound/pop_balloon.wav", "ui")
         return True
 
     def update(self):
+        if self.halloween is not None:
+            self.halloween.update(self.game_state)
         # Process events from the camera thread
         if self.event_queue is not None:
             while not self.event_queue.empty():
@@ -1742,7 +2355,19 @@ class Game:
                         
             # Spawn balloons based on difficulty
             self.spawn_balloons()
-            
+
+            # Number/letter rounds: next answer every ROUND_SECONDS, spoken reminders
+            if self.learn is not None:
+                self.learn.update(self)
+
+            # Super stars, the Super pop timer and its rings
+            self.update_superpop()
+
+            # Hit marks fade out
+            for mark in self.hit_marks:
+                mark[3] += 1
+            self.hit_marks = [m for m in self.hit_marks if m[3] < HIT_MARK_FRAMES]
+
             # Update balloons
             for balloon in list(self.balloons):
                 if hasattr(balloon, 'pop_at_frame') and self.frame_count >= balloon.pop_at_frame:
@@ -1815,6 +2440,8 @@ class Game:
         # Apply combo multiplier if any
         player_color = "red" if color == RED else "green"
         combo_mult = min(self.combo[player_color], self.MAX_COMBO)
+        if self.learn is not None:
+            combo_mult = 1  # number/letter rounds: no combo bonus, so random hitting stays even
         if combo_mult > 1:
             points *= combo_mult
             
@@ -1836,15 +2463,15 @@ class Game:
             
         return points
 
-    def pop_balloon(self, balloon, source="camera"):
+    def pop_balloon(self, balloon, source="camera", punch=None):
         """Pop a balloon and add appropriate effects"""
         is_special = balloon.balloon_type != "normal"
 
-        # Always use enhanced effects system for explosion
+        # Always use enhanced effects system for explosion (bounce4: in the balloon's own colour)
         self.effects_manager.add_explosion(
             balloon.rect.centerx,
             balloon.rect.centery,
-            balloon.color,
+            PUNCH_RGB[balloon.tint] if getattr(balloon, "tint", None) else balloon.color,
             special=is_special,
             count=30 if is_special else 20
         )
@@ -1870,8 +2497,19 @@ class Game:
                 )
             )"""
         
+        if self.halloween is not None:
+            self.halloween.on_pop(balloon.rect.centerx, balloon.rect.centery, balloon)
+
         # Add score
         points = balloon.points
+        # Number/letter rounds: this round's answer is worth MATCH_POINTS times as much
+        match = self.learn is not None and self.learn.is_match(balloon)
+        if match:
+            from learning import MATCH_POINTS
+            points = max(1, points) * MATCH_POINTS
+        colour = self.colour_match(balloon, punch)  # bounce4: punch colour = pop colour
+        if colour:
+            points = max(1, points) * COLOR_MATCH_POINTS
         
         # Correctly map balloon colors to player colors
         player_color = "red" if balloon.color == RED else "green"
@@ -1903,7 +2541,7 @@ class Game:
                 balloon.rect.centerx,
                 balloon.rect.centery - 50,
                 balloon.color,
-                combo=self.combo[player_color]
+                combo=1 if self.learn is not None else self.combo[player_color]
             )
         
         # Play appropriate sound
@@ -1917,6 +2555,21 @@ class Game:
             self.sound_manager.play("sound/pop_red_ballon.wav", "balloon")
         else:
             self.sound_manager.play("sound/pop_balloon.wav", "balloon")
+        if colour and match:  # colour and number/letter: the whole screen celebrates
+            self.start_screen_fx("mega", balloon, PUNCH_RGB[punch])
+            self.sound_manager.play("sound/giant_powerup.wav", "balloon", volume_scale=1.4)
+            self.sound_manager.play("sound/bonus_balloon.wav", "balloon", volume_scale=1.4)
+            self.screen_shake = max(self.screen_shake, 14)
+            self.learn.cheer(f"Wow! {punch.capitalize()}")
+        elif colour:  # colour: a flash in that colour, "MATCH!"
+            self.start_screen_fx("flash", balloon, PUNCH_RGB[punch])
+            self.sound_manager.play("sound/powerup_sound.wav", "balloon", volume_scale=1.2)
+            self.effects_manager.add_explosion(balloon.rect.centerx, balloon.rect.centery, PUNCH_RGB[punch],
+                                               special=True, count=40)
+            self.effects_manager.add_text_popup("MATCH!", balloon.rect.centerx, balloon.rect.centery - 150,
+                                                PUNCH_RGB[punch], font_size=110, duration=60)
+        elif match:  # the answer: chime, a firework of gold and purple, the label up big, and "Yes! Seven!"
+            self.celebrate_match(balloon)
          
         # Add special effect for smart balloons
         if isinstance(balloon, SmartBalloon):
@@ -1940,7 +2593,7 @@ class Game:
             # Find nearby balloons
             chain_radius = BALLOON_SIZE * 2
             for other_balloon in list(self.balloons):
-                if other_balloon != balloon:
+                if other_balloon != balloon and (self.learn is None or self.learn.accepts(other_balloon)):
                     dx = other_balloon.rect.centerx - balloon.rect.centerx
                     dy = other_balloon.rect.centery - balloon.rect.centery
                     distance = math.sqrt(dx*dx + dy*dy)
@@ -2065,6 +2718,9 @@ class Game:
             desc_rect = desc_text.get_rect(center=(WIDTH//2, button_rect.bottom + 20))
             surface.blit(desc_text, desc_rect)
             
+        # Learn (numbers/letters) and Super pop options
+        self.draw_option_rows(surface)
+
         # Draw footer text
         footer = self.small_font.render("Use physical balls to pop balloons", True, WHITE)
         footer_rect = footer.get_rect(center=(WIDTH//2, HEIGHT - 50))
@@ -2172,34 +2828,46 @@ class Game:
                 "Special balloons and power-ups will appear during the game!"
             ]
         
-        y_offset = HEIGHT/2 
+        if self.learn is not None:
+            from learning import MATCH_ONLY, MATCH_POINTS
+            instructions[2] = (("Listen! Pop only the number or letter you hear; others cost points"
+                                if MATCH_ONLY else
+                                f"Listen! Any balloon pops; the number or letter you hear is worth {MATCH_POINTS}x")
+                               + (" (R repeats it)" if self.learn_hidden else ""))
+        if self.superpop:
+            instructions[3] = f"Hit a star for Super pop: {SUPERPOP_SECONDS} s of popping everything around each hit"
+
+        y_offset = HEIGHT/2
         for text in instructions:
             inst_text = self.small_font.render(text, True, BLACK)
             inst_rect = inst_text.get_rect(center=(WIDTH/2, y_offset))
             surface.blit(inst_text, inst_rect)
             y_offset += 40
             
-        # Draw sample balloons
-        # Normal balloon
-        normal = Balloon(RED, (1, 1))
+        # Draw sample balloons. Made once: each new Balloon gets a random character skin
+        # with the Halloween theme, so making them every frame made the faces flicker.
+        if getattr(self, "_sample_balloons", None) is None:
+            self._sample_balloons = {kind: Balloon(RED, (1, 1), kind) for kind in ("normal", "bonus", "penalty")}
+        normal = self._sample_balloons["normal"]
         normal.rect.center = (WIDTH//2 - 300, HEIGHT//2 + 290)
         surface.blit(normal.image, normal.rect)
         normal_text = self.small_font.render("Normal: 1 point", True, BLACK)
         surface.blit(normal_text, (normal.rect.centerx - normal_text.get_width()//2, normal.rect.bottom + 10))
-        
+
         # Bonus balloon
-        bonus = Balloon(RED, (1, 1), "bonus")
+        bonus = self._sample_balloons["bonus"]
         bonus.rect.center = (WIDTH//2, HEIGHT//2 + 290)
         surface.blit(bonus.image, bonus.rect)
         bonus_text = self.small_font.render("Bonus: 3 points", True, GOLD)
         surface.blit(bonus_text, (bonus.rect.centerx - bonus_text.get_width()//2, bonus.rect.bottom + 10))
-        
-        # Penalty balloon
-        penalty = Balloon(RED, (1, 1), "penalty")
-        penalty.rect.center = (WIDTH//2 + 300, HEIGHT//2 + 290)
-        surface.blit(penalty.image, penalty.rect)
-        penalty_text = self.small_font.render("Penalty: -2 points", True, (255, 100, 100))
-        surface.blit(penalty_text, (penalty.rect.centerx - penalty_text.get_width()//2, penalty.rect.bottom + 10))
+
+        # Penalty balloon (none appear with number/letter rounds, where wrong labels cost points)
+        if self.learn is None:
+            penalty = self._sample_balloons["penalty"]
+            penalty.rect.center = (WIDTH//2 + 300, HEIGHT//2 + 290)
+            surface.blit(penalty.image, penalty.rect)
+            penalty_text = self.small_font.render("Penalty: -2 points", True, (255, 100, 100))
+            surface.blit(penalty_text, (penalty.rect.centerx - penalty_text.get_width()//2, penalty.rect.bottom + 10))
     
     def Draw_Play_screen(self, surface):
         """Design the play game screen"""
@@ -2251,7 +2919,11 @@ class Game:
                 
             # Restore original position
             balloon.rect.topleft = original_pos
-                
+
+        draw_ground(surface)
+        self.draw_superpop(surface)
+        self.draw_hit_marks(surface)
+
         # Draw powerups
         for powerup in self.powerups:
             # Apply shake offset
@@ -2352,11 +3024,11 @@ class Game:
             surface.blit(next_level_text, next_level_rect)
             
         # Draw combo indicators
-        if self.combo["red"] > 1:
+        if self.combo["red"] > 1 and self.learn is None:
             combo_text = self.small_font.render(f"Combo: {self.combo['red']}x", True, RED)
             surface.blit(combo_text, (20, 60))
                 
-        if self.combo["green"] > 1:  
+        if self.combo["green"] > 1 and self.learn is None:  
             combo_text = self.small_font.render(f"Combo: {self.combo['green']}x", True, GREEN)
             surface.blit(combo_text, (WIDTH - 200, 60))
                 
@@ -2411,6 +3083,10 @@ class Game:
                 
             # Draw
             surface.blit(scaled_text, (pos_x, pos_y))
+
+        if self.learn is not None:
+            self.learn.draw(surface)
+        self.draw_screen_fx(surface)
 
         self.apply_powerup_visual_effects(surface)
 
@@ -2679,6 +3355,8 @@ class Game:
         """
         # Use white background for all screens
         surface.fill((255, 255, 255))  # White background can be changed to black
+        if self.halloween is not None:
+            self.halloween.draw_back(surface, self.game_state)
         
         # Call appropriate draw method based on game state
         if self.game_state == "mode_select":
@@ -2695,14 +3373,49 @@ class Game:
             self.Draw_Pause_Screen(surface)
         else:  # "end" state
             self.Draw_Game_Over_Screen(surface)
+        if self.halloween is not None:
+            self.halloween.draw_front(surface, self.game_state)
+
+    def nudge_nearby_balloons(self, x, y, ball_radius):
+        """Push balloons near (x, y) away from it with a twirl and a sound; stronger the closer the miss."""
+        pushed = False
+        for balloon in self.balloons:
+            cx, cy = balloon.rect.center
+            dx, dy = cx - x, cy - y
+            dist = math.hypot(dx, dy) or 1.0
+            hit_radius = (balloon.rect.width + balloon.rect.height) / 4 + ball_radius + 15
+            reach = hit_radius * NUDGE_REACH
+            if dist > reach:
+                continue
+            closeness = 1.0 - max(0.0, dist - hit_radius) / (reach - hit_radius)
+            push = NUDGE_SPEED * (0.4 + 0.6 * closeness)
+            balloon.nudge_vx += dx / dist * push
+            balloon.nudge_vy += dy / dist * push
+            # Spin clockwise when pushed right, counter-clockwise when pushed left
+            balloon.twirl(-1 if dx > 0 else 1)
+            pushed = True
+        if pushed:
+            self.sound_manager.play(NUDGE_SOUND, "ui", volume_scale=0.6)
 
     def pop_balloon_at_point(self, event):
             """
-            Expects event to be a tuple: (ball_color, x, y, detected_radius, frame_number, is_back)
+            Expects event to be a tuple: (ball_color, x, y, detected_radius, frame_number, is_back[, confirmed])
             Checks if the detected ball's radius is within tolerance of the calibrated radius
-            for the corresponding screen region before registering a balloon pop.
+            for the corresponding screen region before registering a balloon pop. A
+            confirmed event (beach-ball impact detector) skips that check.
             """
-            ball_color, x, y, detected_radius, frame_number, is_back = event
+            ball_color, x, y, detected_radius, frame_number, is_back = event[:6]
+            confirmed = len(event) > 6 and bool(event[6])
+            if self.screen_fx_busy():
+                logger.info(f"Camera hit ({ball_color}) at ({x}, {y}) ignored: celebration flash")
+                return  # the celebration's flashes are not hits
+            if self.game_state != "playing":
+                # menus and the game-over screen: balloons don't pop (Halloween boxes may still react)
+                if self.halloween is not None:
+                    self.halloween.hit(x, y, detected_radius, self.game_state)
+                return
+            if confirmed:
+                detected_radius = calibrated_radius = float(detected_radius)
     
             # Determine the nearest calibration region
             min_dist = float('inf')
@@ -2714,7 +3427,8 @@ class Game:
                     nearest_region = region
 
             # Retrieve the expected calibrated radius for this region and color
-            calibrated_radius = self.ball_calibration.get(ball_color, {}).get(nearest_region)
+            if not confirmed:
+                calibrated_radius = self.ball_calibration.get(ball_color, {}).get(nearest_region)
             if calibrated_radius is None:
                 logger.warning(f"No calibration data for {ball_color} in region {nearest_region}")
                 return
@@ -2728,9 +3442,12 @@ class Game:
             RADIUS_TOLERANCE = 2.5
 
             # Check if the detected ball radius is expected and the ball is not returning from the wall
-            if (abs(detected_radius - calibrated_radius) > RADIUS_TOLERANCE) or (is_back):
+            if not confirmed and ((abs(detected_radius - calibrated_radius) > RADIUS_TOLERANCE) or is_back):
                 logger.debug(f"Ball detection skipped: radius mismatch or ball returning from wall")
                 return
+
+            if self.game_state == "playing":
+                self.mark_hit(x, y, calibrated_radius)
             
             # First check for powerup collisions
             ball_rect = pygame.Rect(
@@ -2740,6 +3457,10 @@ class Game:
                 detected_radius * 2
             )
             
+            # Super star: Super pop for a while
+            if self.game_state == "playing" and self.hit_superstar(x, y, calibrated_radius):
+                return
+
             # Check for powerup collision
             for powerup in list(self.powerups):
                 if powerup.rect.colliderect(ball_rect):
@@ -2758,14 +3479,21 @@ class Game:
                 dx = balloon_center[0] - x
                 dy = balloon_center[1] - y
                 # Only check balloons within reasonable distance
+                if balloon_center[1] > GROUND_Y:
+                    continue  # still behind the grass
                 if is_multiball:
                     if abs(dx) < BALLOON_SIZE * 2 and abs(dy) < BALLOON_SIZE * 2:
                         potential_balloons.append(balloon)
                 else:
                     if abs(dx) < BALLOON_SIZE * 1.5 and abs(dy) < BALLOON_SIZE * 1.5:
                         potential_balloons.append(balloon)
+            # Nearest first: the balloon the ball landed closest to is the one it hit
+            # (bounce4: a balloon of the punch balloon's own colour first, if one is in reach)
+            potential_balloons.sort(key=lambda b: (not self.colour_match(b, ball_color),
+                                                   math.hypot(b.rect.centerx - x, b.rect.centery - y)))
             
             popped_balloons = []
+            wrong = []  # hit, but not this round's number/letter
             # Check collision with filtered balloons
             for balloon in potential_balloons:
                 balloon_center = balloon.rect.center
@@ -2775,9 +3503,9 @@ class Game:
                 scale = 1.5 if 'giant' in self.active_powerups else 1.0
 
                 if 'multiball' in self.active_powerups:
-                    tolerance = calibrated_radius * scale + 30  # increased extra tolerance
+                    tolerance = calibrated_radius * scale + HIT_PADDING + 15  # multi-ball: wider still
                 else:
-                    tolerance = calibrated_radius * scale + 15
+                    tolerance = calibrated_radius * scale + HIT_PADDING
 
                 effective_radius = base_radius + tolerance
                 dx = balloon_center[0] - x
@@ -2785,8 +3513,14 @@ class Game:
                 distance = (dx*dx + dy*dy) ** 0.5
 
                 if distance <= effective_radius:
-                    # Check cooldown to prevent duplicate hits
-                    if is_multiball:
+                    if self.learn is not None and not self.learn.accepts(balloon):
+                        wrong.append(balloon)
+                        if is_multiball:
+                            continue
+                        break  # the nearest balloon was a wrong one
+                    # Check cooldown to prevent duplicate hits (a confirmed camera hit had its own,
+                    # per punch balloon; a team-wide one here dropped hits from players punching at once)
+                    if is_multiball or confirmed:
                         hit_ok = True
                     else:
                         hit_ok = False
@@ -2802,9 +3536,37 @@ class Game:
                         if not is_multiball:
                             break # Only pop one balloon per hit
                             
+            # Super pop: the hit also pops the balloons around it (one blast per throw)
+            if self.superpop_active and frame_number - self.last_blast_frame > self.COOLDOWN_FRAMES:
+                self.last_blast_frame = frame_number
+                popped_balloons = self.superpop_blast(x, y, popped_balloons, ball_color)
+
+            # A near miss still gets a reaction: nearby balloons are pushed away (no points)
+            # Halloween theme: "?" boxes, ghosts and the shell count too, balloon or not
+            extra = self.halloween is not None and self.halloween.hit(x, y, calibrated_radius, self.game_state)
+            if not popped_balloons and not extra:
+                if wrong:  # hit a balloon with the wrong number/letter: say what it was
+                    self.learn.wrong_hit(wrong[0], self)
+                if ball_color not in PUNCH_RGB:  # bounce4: a miss leaves balloons where they are
+                    self.nudge_nearby_balloons(x, y, calibrated_radius)
+
+            if confirmed:  # for tuning: what became of each camera hit
+                if popped_balloons:
+                    logger.info(f"Camera hit ({ball_color}) at ({x}, {y}) popped {len(popped_balloons)}")
+                else:
+                    up = [b for b in self.balloons if b.rect.centery <= GROUND_Y]
+                    near = min(up, key=lambda b: math.hypot(b.rect.centerx - x, b.rect.centery - y), default=None)
+                    if near is None:
+                        logger.info(f"Camera hit ({ball_color}) at ({x}, {y}): no balloons up")
+                    else:
+                        d = math.hypot(near.rect.centerx - x, near.rect.centery - y)
+                        reach = (near.rect.width + near.rect.height) / 4 + calibrated_radius + HIT_PADDING
+                        logger.info(f"Camera hit ({ball_color}) at ({x}, {y}) missed: nearest balloon "
+                                    f"{d:.0f} px away, reach {reach:.0f}")
+
             # Pop all the balloons that were hit
             for balloon in popped_balloons:
-                self.pop_balloon(balloon, "camera")
+                self.pop_balloon(balloon, "camera", punch=ball_color)
                 
                 # Add trail particles
                 if random.random() < 0.5:  # Only sometimes to avoid too many particles
