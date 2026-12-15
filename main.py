@@ -587,14 +587,15 @@ def camera_processing(game_instance, event_queue):
                 if beach_debug is not None and getattr(game_instance, "game_state", "") == "playing":
                     beach_debug.record(frame, current_time, impact)
                 if impact is not None and M is not None:
-                    ix, iy, ir = impact
+                    ix, iy, ir = impact[:3]
+                    hit_colour = impact[3] if len(impact) > 3 else "yellow"  # bounce4 says which balloon
                     cv2.circle(frame_display, (int(ix), int(iy)), int(ir) + 4, (0, 255, 255), 2)
                     warped = cv2.perspectiveTransform(np.array([[[ix, iy]]], dtype=np.float32), M)[0][0]
                     # Ball radius in game pixels (the quad spans the full game width)
                     screen_r = ir * WIDTH / max(1.0, float(np.ptp(SCREEN_COORDS[:, 0])))
-                    logger.info(f"Beach ball impact at ({int(warped[0])}, {int(warped[1])}), r={screen_r:.0f}")
+                    logger.info(f"Beach ball impact ({hit_colour}) at ({int(warped[0])}, {int(warped[1])}), r={screen_r:.0f}")
                     # 7th field True = confirmed impact: the game skips its radius check
-                    event_queue.put(("yellow", int(warped[0]), int(warped[1]), screen_r,
+                    event_queue.put((hit_colour, int(warped[0]), int(warped[1]), screen_r,
                                      frame_number, False, True))
             else:
                 blue_result = blue_tracker.update(frame, frame_number)

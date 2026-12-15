@@ -824,7 +824,7 @@ def pale_balloon_skin(color, balloon_type, size):
     pygame.draw.polygon(img, (200, 200, 200), [(size // 2 - 7, body.bottom + 7), (size // 2 + 7, body.bottom + 7),
                                                (size // 2, body.bottom - 3)])  # knot
     pygame.draw.ellipse(img, (222, 222, 222), body)
-    pygame.draw.ellipse(img, tuple(color), body, max(4, size // 28))
+    pygame.draw.ellipse(img, tuple(color), body, max(6, size // 16))
     pygame.draw.ellipse(img, (250, 250, 250), (body.x + body.w // 5, body.y + body.h // 7, body.w // 5, body.h // 4))  # shine
     if balloon_type == "bonus":
         pygame.draw.ellipse(img, (120, 120, 120), body.inflate(-body.w // 6, -body.h // 6), 3)
@@ -833,6 +833,10 @@ def pale_balloon_skin(color, balloon_type, size):
 
 if beach_mode() == "bounce4" and theme() != "halloween":
     BALLOON_SKIN = pale_balloon_skin
+
+# bounce4: each balloon also gets a punch-balloon colour (its outline), and a thrown punch
+# balloon pops only balloons of its own colour. The red/green team colour still does the scoring.
+PUNCH_RGB = {"red": (235, 40, 40), "green": (30, 200, 60), "blue": (40, 90, 245), "yellow": (240, 205, 20)}
 
 
 class Balloon(pygame.sprite.Sprite):
@@ -882,8 +886,9 @@ class Balloon(pygame.sprite.Sprite):
             )
         
 
+        self.tint = random.choice(list(PUNCH_RGB)) if BALLOON_SKIN is pale_balloon_skin else None
         if BALLOON_SKIN is not None:
-            self.image = BALLOON_SKIN(color, balloon_type, BALLOON_SIZE)
+            self.image = BALLOON_SKIN(PUNCH_RGB[self.tint] if self.tint else color, balloon_type, BALLOON_SIZE)
             if balloon_type == "bonus":
                 glow_color = None  # the skin draws its own star badge
 
@@ -1824,7 +1829,7 @@ class Game:
                 return True
         return False
 
-    def superpop_blast(self, x, y, popped):
+    def superpop_blast(self, x, y, popped, ball_color=None):
         """While Super pop is on: add the balloons around (x, y) to `popped` (only this
         round's answer when number/letter rounds are on) and start a ring."""
         if not self.superpop_active:
@@ -1839,9 +1844,17 @@ class Game:
                 continue
             if balloon.rect.centery > GROUND_Y:
                 continue
+            if not self.colour_matches(balloon, ball_color):
+                continue
             if self.learn is None or self.learn.accepts(balloon):
                 popped.append(balloon)
         return popped
+
+    @staticmethod
+    def colour_matches(balloon, ball_color):
+        """bounce4: a punch balloon pops only balloons of its own colour (mouse clicks pop any)."""
+        tint = getattr(balloon, "tint", None)
+        return tint is None or ball_color not in PUNCH_RGB or tint == ball_color
 
     def mark_hit(self, x, y, radius):
         """Show a faint ring where a hit was registered."""
@@ -3349,6 +3362,8 @@ class Game:
                 distance = (dx*dx + dy*dy) ** 0.5
 
                 if distance <= effective_radius:
+                    if not self.colour_matches(balloon, ball_color):
+                        continue  # another colour's balloon: look for one of this colour nearby
                     if self.learn is not None and not self.learn.accepts(balloon):
                         wrong.append(balloon)
                         if is_multiball:
@@ -3374,7 +3389,7 @@ class Game:
             # Super pop: the hit also pops the balloons around it (one blast per throw)
             if self.superpop_active and frame_number - self.last_blast_frame > self.COOLDOWN_FRAMES:
                 self.last_blast_frame = frame_number
-                popped_balloons = self.superpop_blast(x, y, popped_balloons)
+                popped_balloons = self.superpop_blast(x, y, popped_balloons, ball_color)
 
             # A near miss still gets a reaction: nearby balloons are pushed away (no points)
             # Halloween theme: "?" boxes, ghosts and the shell count too, balloon or not

@@ -68,7 +68,7 @@ class BounceImpactDetector:
         self.last_masks = None
         self.decisions = []
 
-    def _blobs(self, mask, raw, hsv):
+    def _blobs(self, mask, raw, hsv, colour=None):
         """Ball-sized blobs as (x, y, r, mean saturation, mean value) of their yellow pixels."""
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         out = []
@@ -86,7 +86,7 @@ class BounceImpactDetector:
                     sat, val = float(px[:, 1].mean()), float(px[:, 2].mean())
                     if self.hues:
                         if sat >= MULTI_MEAN_SAT and val >= MULTI_MEAN_VAL:
-                            out.append((x, y, r, sat, val))
+                            out.append((x, y, r, sat, val, colour))
                     elif sat >= MEAN_SAT and val >= MEAN_VAL and np.median(px[:, 0]) >= MEDIAN_HUE:
                         out.append((x, y, r, sat, val))
         return out
@@ -123,7 +123,7 @@ class BounceImpactDetector:
                 raw = ball & in_c
                 mc = cv2.morphologyEx(raw.astype(np.uint8) * 255, cv2.MORPH_CLOSE, self.k7)
                 mc = cv2.morphologyEx(mc, cv2.MORPH_OPEN, self.k3)
-                blobs += self._blobs(mc, raw, hsv)
+                blobs += self._blobs(mc, raw, hsv, c)
                 m |= mc
         else:
             ball = (fg & ~dark & (hsv[..., 0] >= BALL_HUE[0]) & (hsv[..., 0] <= BALL_HUE[1])
@@ -141,18 +141,18 @@ class BounceImpactDetector:
         for b in sorted(blobs, key=lambda b: -b[2]):
             best, bd = None, MATCH_DISTANCE
             for i, t in enumerate(self.tracks):
-                if i in used:
+                if i in used or t[-1][6:] != tuple(b[5:]):  # a track keeps one colour
                     continue
                 d = np.hypot(b[0] - t[-1][1], b[1] - t[-1][2])
                 if d < bd:
                     best, bd = i, d
             if best is None:
-                self.tracks.append([(now, b[0], b[1], b[2], b[3], b[4])])
+                self.tracks.append([(now,) + tuple(b)])
                 used.add(len(self.tracks) - 1)
                 continue
             used.add(best)
             t = self.tracks[best]
-            t.append((now, b[0], b[1], b[2], b[3], b[4]))
+            t.append((now,) + tuple(b))
             del t[:-8]
             h = self._bounce(t, now)
             if h is not None and (hit is None or h[2] > hit[2]):
@@ -160,7 +160,9 @@ class BounceImpactDetector:
         if hit is None or now - self.last_impact < COOLDOWN:
             return None
         self.last_impact = now
-        x, y, r = hit
+        x, y, r = hit[:3]
+        if self.hues:  # bounce4: also which punch balloon it was
+            return x / SCALE, y / SCALE, r / SCALE, hit[3]
         return x / SCALE, y / SCALE, r / SCALE
 
     def _bounce(self, t, now):
@@ -184,5 +186,5 @@ class BounceImpactDetector:
         if angle >= TURN_ANGLE or s2 < STOP_RATIO * s1:
             self.decisions = (self.decisions + [(now, "bounce", angle, s1, s2)])[-500:]
             self.last_stats = t[-2][4:6]
-            return (p1[0], p1[1], t[-2][3])
+            return (p1[0], p1[1], t[-2][3]) + tuple(t[-2][6:])
         return None
