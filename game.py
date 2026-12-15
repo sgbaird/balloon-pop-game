@@ -111,7 +111,8 @@ HIT_MARK_COLOR = (120, 45, 175)   # purple: not the ball detectors' yellow, not 
 
 # The playing field starts this far up from the bottom: balloons rise out of grass ground
 # drawn over the bottom GROUND_FRACTION of the screen, and can't be hit until they clear it.
-GROUND_FRACTION = 0.18
+GROUND_FRACTION = 0.24       # (0.18 before 2026-12-14: low punches near the kids' heads should count)
+SPAWN_GROW_FRAMES = 15       # a new balloon appears on the grass line and grows to full size in this many frames
 GROUND_Y = int(HEIGHT * (1 - GROUND_FRACTION))
 GRASS = (70, 175, 70)
 GRASS_LIGHT = (125, 210, 105)
@@ -838,7 +839,8 @@ if beach_mode() == "bounce4" and theme() != "halloween":
 # balloon pops only balloons of its own colour. The red/green team colour still does the scoring.
 PUNCH_RGB = {"red": (235, 40, 40), "green": (30, 200, 60), "blue": (40, 90, 245), "yellow": (240, 205, 20)}
 COLOR_MATCH_POINTS = 3     # a punch balloon popping a pop balloon of its own colour scores 3x
-MEGA_FRAMES = 90           # colour + number/letter match: whole-screen celebration (camera hits wait)
+MEGA_FRAMES = 90           # colour + number/letter match: whole-screen celebration
+MEGA_BUSY_FRAMES = 30      # ...whose first half second (the bright flash) camera hits wait out
 MATCH_FLASH_FRAMES = 35    # colour match: a whole-screen flash in that colour
 
 
@@ -960,7 +962,8 @@ class Balloon(pygame.sprite.Sprite):
             # Green balloons on right side
             self.rect.x = random.randint(WIDTH // 2, WIDTH - BALLOON_SIZE)
             
-        self.rect.y = GROUND_Y  # just below the grass, so it rises out of the ground
+        self.rect.bottom = GROUND_Y  # sits on the grass line (never inside the ground) and grows from there
+        self.grow = 0                # frames since it appeared (SPAWN_GROW_FRAMES to full size)
         
         # Movement properties
         base_speed = random.randint(*speed_range)
@@ -1084,6 +1087,11 @@ class Balloon(pygame.sprite.Sprite):
 
         # --- Size (big balloons, giant powerup) and twirl, from the original image ---
         size = int(BALLOON_SIZE * self.size_scale * (1.5 if 'giant' in powerups else 1.0))
+        growing = getattr(self, "grow", SPAWN_GROW_FRAMES) < SPAWN_GROW_FRAMES
+        if growing:
+            self.grow += 1
+            g = self.grow / SPAWN_GROW_FRAMES
+            size = max(8, int(size * (0.15 + 0.85 * (1 - (1 - g) ** 3))))  # quick, then easing in
         image = pygame.transform.scale(self.original_image, (size, size))
         if self.angle != self.target_angle:
             self.angle += (self.target_angle - self.angle) * TWIRL_EASE
@@ -1096,8 +1104,11 @@ class Balloon(pygame.sprite.Sprite):
         if self.angle % 360 != 0:
             image = pygame.transform.rotozoom(image, self.angle, 1.0)
         self.image = image
-        # Re-center so the balloon doesn't jump around
-        self.rect = self.image.get_rect(center=self.rect.center)
+        if growing:  # grow upward from the grass line
+            self.rect = self.image.get_rect(midbottom=(self.rect.centerx, min(self.rect.bottom, GROUND_Y)))
+        else:
+            # Re-center so the balloon doesn't jump around
+            self.rect = self.image.get_rect(center=self.rect.center)
     
         
         # Remove if it goes off screen
@@ -1882,7 +1893,7 @@ class Game:
 
     def screen_fx_busy(self):
         """A mega celebration is on: its flashes must not count as camera hits."""
-        return any(fx["kind"] == "mega" for fx in self.screen_fx)
+        return any(fx["kind"] == "mega" and fx["age"] < MEGA_BUSY_FRAMES for fx in self.screen_fx)
 
     def draw_screen_fx(self, surface):
         w, h = surface.get_size()
@@ -3375,6 +3386,7 @@ class Game:
             ball_color, x, y, detected_radius, frame_number, is_back = event[:6]
             confirmed = len(event) > 6 and bool(event[6])
             if self.screen_fx_busy():
+                logger.info(f"Camera hit ({ball_color}) at ({x}, {y}) ignored: celebration flash")
                 return  # the celebration's flashes are not hits
             if confirmed:
                 detected_radius = calibrated_radius = float(detected_radius)
@@ -3480,8 +3492,9 @@ class Game:
                         if is_multiball:
                             continue
                         break  # the nearest balloon was a wrong one
-                    # Check cooldown to prevent duplicate hits
-                    if is_multiball:
+                    # Check cooldown to prevent duplicate hits (a confirmed camera hit had its own,
+                    # per punch balloon; a team-wide one here dropped hits from players punching at once)
+                    if is_multiball or confirmed:
                         hit_ok = True
                     else:
                         hit_ok = False
@@ -3510,6 +3523,20 @@ class Game:
                     self.learn.wrong_hit(wrong[0], self)
                 if ball_color not in PUNCH_RGB:  # bounce4: a miss leaves balloons where they are
                     self.nudge_nearby_balloons(x, y, calibrated_radius)
+
+            if confirmed:  # for tuning: what became of each camera hit
+                if popped_balloons:
+                    logger.info(f"Camera hit ({ball_color}) at ({x}, {y}) popped {len(popped_balloons)}")
+                else:
+                    up = [b for b in self.balloons if b.rect.centery <= GROUND_Y]
+                    near = min(up, key=lambda b: math.hypot(b.rect.centerx - x, b.rect.centery - y), default=None)
+                    if near is None:
+                        logger.info(f"Camera hit ({ball_color}) at ({x}, {y}): no balloons up")
+                    else:
+                        d = math.hypot(near.rect.centerx - x, near.rect.centery - y)
+                        reach = (near.rect.width + near.rect.height) / 4 + calibrated_radius + HIT_PADDING
+                        logger.info(f"Camera hit ({ball_color}) at ({x}, {y}) missed: nearest balloon "
+                                    f"{d:.0f} px away, reach {reach:.0f}")
 
             # Pop all the balloons that were hit
             for balloon in popped_balloons:

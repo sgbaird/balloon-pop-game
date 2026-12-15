@@ -68,6 +68,7 @@ class BounceImpactDetector:
         self.last_small = None
         self.tracks = []            # each: list of (time, x, y, r)
         self.last_impact = -1e9
+        self.last_impact_by_colour = {}   # bounce4: each punch balloon has its own cooldown
         self.last_masks = None
         self.decisions = []
 
@@ -168,7 +169,14 @@ class BounceImpactDetector:
             h = self._bounce(t, now)
             if h is not None and (hit is None or h[2] > hit[2]):
                 hit = h
-        if hit is None or now - self.last_impact < COOLDOWN:
+        if hit is None:
+            return None
+        if self.hues:  # several players punch at once: one punch must not block another's
+            c = hit[3]
+            if now - self.last_impact_by_colour.get(c, -1e9) < COOLDOWN:
+                return None
+            self.last_impact_by_colour[c] = now
+        elif now - self.last_impact < COOLDOWN:
             return None
         self.last_impact = now
         x, y, r = hit[:3]
