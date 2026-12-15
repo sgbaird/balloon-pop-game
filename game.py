@@ -1007,7 +1007,8 @@ class Balloon(pygame.sprite.Sprite):
             self._unlabelled_image = self.original_image.copy()
         self.label = label
         img = self._unlabelled_image.copy()
-        draw(img, label, self.color)
+        # bounce4: the badge ring takes the balloon's one colour, not the red/green team colour
+        draw(img, label, PUNCH_RGB[self.tint] if getattr(self, "tint", None) else self.color)
         self.original_image = img
 
     def make_big(self):
@@ -2434,11 +2435,11 @@ class Game:
         """Pop a balloon and add appropriate effects"""
         is_special = balloon.balloon_type != "normal"
 
-        # Always use enhanced effects system for explosion
+        # Always use enhanced effects system for explosion (bounce4: in the balloon's own colour)
         self.effects_manager.add_explosion(
             balloon.rect.centerx,
             balloon.rect.centery,
-            balloon.color,
+            PUNCH_RGB[balloon.tint] if getattr(balloon, "tint", None) else balloon.color,
             special=is_special,
             count=30 if is_special else 20
         )

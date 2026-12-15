@@ -88,7 +88,7 @@ def draw_label(img, label, team_color):
     w, h = img.get_size()
     cx, cy, r = w // 2, int(h * 0.48), int(min(w, h) * 0.30)
     pygame.draw.circle(img, BADGE, (cx, cy), r)
-    pygame.draw.circle(img, RING.get(tuple(team_color), GLYPH), (cx, cy), r, max(3, r // 9))
+    pygame.draw.circle(img, RING.get(tuple(team_color), tuple(team_color)), (cx, cy), r, max(3, r // 9))
     font = pygame.font.Font(None, int(r * 2.0))
     glyph = font.render(label, True, GLYPH)
     rect = glyph.get_rect(center=(cx, cy - r * 0.08))
