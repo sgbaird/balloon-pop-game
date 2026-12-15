@@ -43,9 +43,9 @@ MULTI_MIN_SAT = 110         # pixel saturation (the balloons read 200+, the proj
 MULTI_MEAN_SAT = 140.0      # blob mean saturation
 MULTI_MEAN_VAL = 90.0       # blob mean brightness (blue and red read ~135; dark hair and clothes ~65)
 MULTI_MIN_FILL = 0.45       # rounder than the yellow mode's 0.3 (a motion-blurred ball still fills ~0.55)
-MULTI_MAX_ATTACHED = 900    # changed-pixel region around a balloon must be smaller than this (processing px):
-                            # a balloon held or carried is joined to the person (2026-12-14: carried balloons
-                            # gave a "hit" every 0.4 s low on the screen); a thrown one is on its own
+MULTI_MAX_ATTACHED = None   # if set: the changed-pixel region around a balloon must be smaller than this
+                            # (processing px), i.e. not joined to a person. Off: punch balloons are played on
+                            # their rubber band, so real hits are joined to the player (1100-2000 px, 2026-12-14)
 MULTI_DARK = 0.4            # brightest channel below this fraction of the wall's = not a balloon
 BG_RATE_FG = 0.03
 
@@ -121,6 +121,7 @@ class BounceImpactDetector:
             blobs = []
             fg_u8 = cv2.morphologyEx(fg.astype(np.uint8), cv2.MORPH_CLOSE, self.k3)
             _, labels, stats, _ = cv2.connectedComponentsWithStats(fg_u8, connectivity=8)
+            self.last_cc = (labels, stats)  # for tuning (tools)
             for c in self.colors:
                 in_c = np.zeros(hue.shape, bool)
                 for lo, hi in MULTI_HUES[c]:
@@ -132,7 +133,7 @@ class BounceImpactDetector:
                     bx = min(max(int(round(b[0])), 0), labels.shape[1] - 1)
                     by = min(max(int(round(b[1])), 0), labels.shape[0] - 1)
                     lab = labels[by, bx]
-                    if lab == 0 or stats[lab, cv2.CC_STAT_AREA] <= MULTI_MAX_ATTACHED:
+                    if MULTI_MAX_ATTACHED is None or lab == 0 or stats[lab, cv2.CC_STAT_AREA] <= MULTI_MAX_ATTACHED:
                         blobs.append(b)  # not joined to a person
                 m |= mc
         else:

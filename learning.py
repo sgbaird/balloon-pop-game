@@ -234,9 +234,12 @@ class LearnRounds:
         """The balloon carries this round's answer."""
         return self.target is not None and getattr(balloon, "label", None) == self.target
 
-    def cheer(self):
-        """Say the answer back after it was popped ("Yes! Seven!")."""
-        self.speaker.say(f"Yes! {spoken(self.target).capitalize()}!", interrupt=True)
+    def cheer(self, before="Yes!"):
+        """Say the answer back after it was popped ("Yes! Seven!", "Wow! Blue seven!")."""
+        words = spoken(self.target)
+        if before == "Yes!":
+            words = words.capitalize()
+        self.speaker.say(f"{before} {words}!", interrupt=True)
 
     # ---- rounds
     def start(self, game):

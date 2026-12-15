@@ -837,6 +837,9 @@ if beach_mode() == "bounce4" and theme() != "halloween":
 # bounce4: each balloon also gets a punch-balloon colour (its outline), and a thrown punch
 # balloon pops only balloons of its own colour. The red/green team colour still does the scoring.
 PUNCH_RGB = {"red": (235, 40, 40), "green": (30, 200, 60), "blue": (40, 90, 245), "yellow": (240, 205, 20)}
+COLOR_MATCH_POINTS = 3     # a punch balloon popping a pop balloon of its own colour scores 3x
+MEGA_FRAMES = 90           # colour + number/letter match: whole-screen celebration (camera hits wait)
+MATCH_FLASH_FRAMES = 35    # colour match: a whole-screen flash in that colour
 
 
 class Balloon(pygame.sprite.Sprite):
@@ -1621,6 +1624,7 @@ class Game:
         self.superpop = superpop()    # option: Super stars appear
         self.reset_superpop()
         self.hit_marks = []           # [x, y, radius, age in frames]: where hits landed
+        self.screen_fx = []           # whole-screen celebrations for colour (and number/letter) matches
         if self.halloween is not None:  # the theme's star out of a "?" box gives Super pop too
             self.halloween.on_star = self.grant_superpop
 
@@ -1860,17 +1864,78 @@ class Game:
                 continue
             if balloon.rect.centery > GROUND_Y:
                 continue
-            if not self.colour_matches(balloon, ball_color):
-                continue
             if self.learn is None or self.learn.accepts(balloon):
                 popped.append(balloon)
         return popped
 
     @staticmethod
-    def colour_matches(balloon, ball_color):
-        """bounce4: a punch balloon pops only balloons of its own colour (mouse clicks pop any)."""
+    def colour_match(balloon, punch):
+        """bounce4: the punch balloon's colour is the pop balloon's colour."""
         tint = getattr(balloon, "tint", None)
-        return tint is None or ball_color not in PUNCH_RGB or tint == ball_color
+        return tint is not None and tint == punch
+
+    # ---- whole-screen celebrations for matches
+    def start_screen_fx(self, kind, balloon, color):
+        self.screen_fx.append({"kind": kind, "x": balloon.rect.centerx, "y": balloon.rect.centery,
+                               "color": color, "label": getattr(balloon, "label", None) or "", "age": 0})
+
+    def screen_fx_busy(self):
+        """A mega celebration is on: its flashes must not count as camera hits."""
+        return any(fx["kind"] == "mega" for fx in self.screen_fx)
+
+    def draw_screen_fx(self, surface):
+        w, h = surface.get_size()
+        keep = []
+        for fx in self.screen_fx:
+            fx["age"] += 1
+            r, g, b = fx["color"]
+            if fx["kind"] == "flash":
+                t = fx["age"] / MATCH_FLASH_FRAMES
+                if t >= 1:
+                    continue
+                layer = pygame.Surface((w, h), pygame.SRCALPHA)
+                layer.fill((r, g, b, int(70 * (1 - t))))
+                pygame.draw.rect(layer, (r, g, b, int(220 * (1 - t))), layer.get_rect(), int(70 * (1 - t)) + 8)
+                surface.blit(layer, (0, 0))
+            else:  # mega
+                t = fx["age"] / MEGA_FRAMES
+                if t >= 1:
+                    continue
+                cx, cy = fx["x"], fx["y"]
+                layer = pygame.Surface((w, h), pygame.SRCALPHA)
+                if t < 0.35:
+                    layer.fill((r, g, b, int(120 * (1 - t / 0.35))))
+                # spinning rays from the popped balloon to beyond the screen
+                spin = fx["age"] * 0.05
+                for i in range(16):
+                    a0 = spin + i * 2 * math.pi / 16
+                    pts = [(cx, cy)] + [(cx + 3000 * math.cos(a0 + d), cy + 3000 * math.sin(a0 + d)) for d in (-0.06, 0.06)]
+                    col = (r, g, b) if i % 2 else (255, 215, 0)
+                    pygame.draw.polygon(layer, col + (int(80 * (1 - t)),), pts)
+                # rings sweeping out across the whole wall
+                for i in range(4):
+                    rad = int(((t * 1.6 + i * 0.25) % 1.0) * 2300)
+                    if rad > 10:
+                        pygame.draw.circle(layer, (255, 255, 255, int(150 * (1 - t))), (cx, cy), rad, 28)
+                        pygame.draw.circle(layer, (r, g, b, int(200 * (1 - t))), (cx, cy), rad, 14)
+                surface.blit(layer, (0, 0))
+                # the character, growing in the middle of the screen
+                if fx["label"]:
+                    grow = min(1.0, fx["age"] / 18)
+                    size = int(160 + 360 * (1 - (1 - grow) ** 3))
+                    font = pygame.font.Font(None, size)
+                    alpha = 255 if t < 0.7 else int(255 * (1 - (t - 0.7) / 0.3))
+                    for off, col in (((8, 8), (40, 20, 70)), ((0, 0), (r, g, b))):
+                        glyph = font.render(fx["label"], True, col)
+                        glyph.set_alpha(alpha)
+                        surface.blit(glyph, glyph.get_rect(center=(w // 2 + off[0], h // 2 + off[1])))
+                # fireworks around the screen
+                if fx["age"] % 9 == 1 and fx["age"] < MEGA_FRAMES * 0.7:
+                    fx_x, fx_y = random.randint(150, w - 150), random.randint(120, int(h * 0.7))
+                    self.effects_manager.add_explosion(fx_x, fx_y, random.choice([(r, g, b), GOLD, (255, 255, 255)]),
+                                                       special=True, count=40)
+            keep.append(fx)
+        self.screen_fx = keep
 
     def mark_hit(self, x, y, radius):
         """Show a faint ring where a hit was registered."""
@@ -2365,7 +2430,7 @@ class Game:
             
         return points
 
-    def pop_balloon(self, balloon, source="camera"):
+    def pop_balloon(self, balloon, source="camera", punch=None):
         """Pop a balloon and add appropriate effects"""
         is_special = balloon.balloon_type != "normal"
 
@@ -2409,6 +2474,9 @@ class Game:
         if match:
             from learning import MATCH_POINTS
             points = max(1, points) * MATCH_POINTS
+        colour = self.colour_match(balloon, punch)  # bounce4: punch colour = pop colour
+        if colour:
+            points = max(1, points) * COLOR_MATCH_POINTS
         
         # Correctly map balloon colors to player colors
         player_color = "red" if balloon.color == RED else "green"
@@ -2454,7 +2522,20 @@ class Game:
             self.sound_manager.play("sound/pop_red_ballon.wav", "balloon")
         else:
             self.sound_manager.play("sound/pop_balloon.wav", "balloon")
-        if match:  # the answer: chime, a firework of gold and purple, the label up big, and "Yes! Seven!"
+        if colour and match:  # colour and number/letter: the whole screen celebrates
+            self.start_screen_fx("mega", balloon, PUNCH_RGB[punch])
+            self.sound_manager.play("sound/giant_powerup.wav", "balloon", volume_scale=1.4)
+            self.sound_manager.play("sound/bonus_balloon.wav", "balloon", volume_scale=1.4)
+            self.screen_shake = max(self.screen_shake, 14)
+            self.learn.cheer(f"Wow! {punch.capitalize()}")
+        elif colour:  # colour: a flash in that colour, "MATCH!"
+            self.start_screen_fx("flash", balloon, PUNCH_RGB[punch])
+            self.sound_manager.play("sound/powerup_sound.wav", "balloon", volume_scale=1.2)
+            self.effects_manager.add_explosion(balloon.rect.centerx, balloon.rect.centery, PUNCH_RGB[punch],
+                                               special=True, count=40)
+            self.effects_manager.add_text_popup("MATCH!", balloon.rect.centerx, balloon.rect.centery - 150,
+                                                PUNCH_RGB[punch], font_size=110, duration=60)
+        elif match:  # the answer: chime, a firework of gold and purple, the label up big, and "Yes! Seven!"
             self.celebrate_match(balloon)
          
         # Add special effect for smart balloons
@@ -2972,6 +3053,7 @@ class Game:
 
         if self.learn is not None:
             self.learn.draw(surface)
+        self.draw_screen_fx(surface)
 
         self.apply_powerup_visual_effects(surface)
 
@@ -3291,6 +3373,8 @@ class Game:
             """
             ball_color, x, y, detected_radius, frame_number, is_back = event[:6]
             confirmed = len(event) > 6 and bool(event[6])
+            if self.screen_fx_busy():
+                return  # the celebration's flashes are not hits
             if confirmed:
                 detected_radius = calibrated_radius = float(detected_radius)
     
@@ -3365,7 +3449,9 @@ class Game:
                     if abs(dx) < BALLOON_SIZE * 1.5 and abs(dy) < BALLOON_SIZE * 1.5:
                         potential_balloons.append(balloon)
             # Nearest first: the balloon the ball landed closest to is the one it hit
-            potential_balloons.sort(key=lambda b: math.hypot(b.rect.centerx - x, b.rect.centery - y))
+            # (bounce4: a balloon of the punch balloon's own colour first, if one is in reach)
+            potential_balloons.sort(key=lambda b: (not self.colour_match(b, ball_color),
+                                                   math.hypot(b.rect.centerx - x, b.rect.centery - y)))
             
             popped_balloons = []
             wrong = []  # hit, but not this round's number/letter
@@ -3388,8 +3474,6 @@ class Game:
                 distance = (dx*dx + dy*dy) ** 0.5
 
                 if distance <= effective_radius:
-                    if not self.colour_matches(balloon, ball_color):
-                        continue  # another colour's balloon: look for one of this colour nearby
                     if self.learn is not None and not self.learn.accepts(balloon):
                         wrong.append(balloon)
                         if is_multiball:
@@ -3428,7 +3512,7 @@ class Game:
 
             # Pop all the balloons that were hit
             for balloon in popped_balloons:
-                self.pop_balloon(balloon, "camera")
+                self.pop_balloon(balloon, "camera", punch=ball_color)
                 
                 # Add trail particles
                 if random.random() < 0.5:  # Only sometimes to avoid too many particles
