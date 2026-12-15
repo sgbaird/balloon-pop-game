@@ -43,6 +43,9 @@ MULTI_MIN_SAT = 110         # pixel saturation (the balloons read 200+, the proj
 MULTI_MEAN_SAT = 140.0      # blob mean saturation
 MULTI_MEAN_VAL = 90.0       # blob mean brightness (blue and red read ~135; dark hair and clothes ~65)
 MULTI_MIN_FILL = 0.45       # rounder than the yellow mode's 0.3 (a motion-blurred ball still fills ~0.55)
+MULTI_MAX_ATTACHED = 900    # changed-pixel region around a balloon must be smaller than this (processing px):
+                            # a balloon held or carried is joined to the person (2026-12-14: carried balloons
+                            # gave a "hit" every 0.4 s low on the screen); a thrown one is on its own
 MULTI_DARK = 0.4            # brightest channel below this fraction of the wall's = not a balloon
 BG_RATE_FG = 0.03
 
@@ -116,6 +119,8 @@ class BounceImpactDetector:
             # one mask per colour, so two balloons of different colours side by side stay two blobs
             m = np.zeros(hue.shape, np.uint8)
             blobs = []
+            fg_u8 = cv2.morphologyEx(fg.astype(np.uint8), cv2.MORPH_CLOSE, self.k3)
+            _, labels, stats, _ = cv2.connectedComponentsWithStats(fg_u8, connectivity=8)
             for c in self.colors:
                 in_c = np.zeros(hue.shape, bool)
                 for lo, hi in MULTI_HUES[c]:
@@ -123,7 +128,12 @@ class BounceImpactDetector:
                 raw = ball & in_c
                 mc = cv2.morphologyEx(raw.astype(np.uint8) * 255, cv2.MORPH_CLOSE, self.k7)
                 mc = cv2.morphologyEx(mc, cv2.MORPH_OPEN, self.k3)
-                blobs += self._blobs(mc, raw, hsv, c)
+                for b in self._blobs(mc, raw, hsv, c):
+                    bx = min(max(int(round(b[0])), 0), labels.shape[1] - 1)
+                    by = min(max(int(round(b[1])), 0), labels.shape[0] - 1)
+                    lab = labels[by, bx]
+                    if lab == 0 or stats[lab, cv2.CC_STAT_AREA] <= MULTI_MAX_ATTACHED:
+                        blobs.append(b)  # not joined to a person
                 m |= mc
         else:
             ball = (fg & ~dark & (hsv[..., 0] >= BALL_HUE[0]) & (hsv[..., 0] <= BALL_HUE[1])

@@ -207,7 +207,7 @@ class DebugRecorder:
 
     def record(self, frame, now, impact):
         cv2.imwrite(os.path.join(self.dir, f"{self.n:06d}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        x, y, r = impact if impact is not None else ("", "", "")
+        x, y, r = impact[:3] if impact is not None else ("", "", "")  # bounce4 adds a colour
         self.log.write(f"{self.n},{now:.3f},{x},{y},{r}\n")
         self.log.flush()
         self.n += 1

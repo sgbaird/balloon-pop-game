@@ -3423,7 +3423,8 @@ class Game:
             if not popped_balloons and not extra:
                 if wrong:  # hit a balloon with the wrong number/letter: say what it was
                     self.learn.wrong_hit(wrong[0], self)
-                self.nudge_nearby_balloons(x, y, calibrated_radius)
+                if ball_color not in PUNCH_RGB:  # bounce4: a miss leaves balloons where they are
+                    self.nudge_nearby_balloons(x, y, calibrated_radius)
 
             # Pop all the balloons that were hit
             for balloon in popped_balloons:
