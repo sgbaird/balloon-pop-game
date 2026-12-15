@@ -1760,6 +1760,22 @@ class Game:
             self.learn.label(balloon, self.balloons)
         self.balloons.add(balloon)
 
+    def celebrate_match(self, balloon):
+        """Effects for popping this round's number/letter."""
+        x, y = balloon.rect.centerx, balloon.rect.centery
+        self.sound_manager.play("sound/bonus_balloon.wav", "balloon", volume_scale=1.3)
+        self.effects_manager.add_explosion(x, y, GOLD, special=True, count=45)
+        self.effects_manager.add_explosion(x, y, (150, 70, 220), special=True, count=30)
+        self.effects_manager.add_text_popup(balloon.label, x, y - 150, (120, 45, 175), font_size=150,
+                                            duration=70)
+        for _ in range(16):
+            angle = random.uniform(0, 2 * math.pi)
+            d = random.uniform(30, 110)
+            self.particles.append(StarParticle(x + d * math.cos(angle), y + d * math.sin(angle), GOLD,
+                                               size=random.uniform(4, 8), lifetime=random.randint(20, 35)))
+        self.screen_shake = max(self.screen_shake, 8)
+        self.learn.cheer()
+
     def wrong_hit_penalty(self, balloon, learn):
         """A wrong number/letter was hit: take points off that balloon's team (see
         learning.LearnRounds.penalty: random hitting comes out even) and end its combo."""
@@ -2388,6 +2404,11 @@ class Game:
 
         # Add score
         points = balloon.points
+        # Number/letter rounds: this round's answer is worth MATCH_POINTS times as much
+        match = self.learn is not None and self.learn.is_match(balloon)
+        if match:
+            from learning import MATCH_POINTS
+            points = max(1, points) * MATCH_POINTS
         
         # Correctly map balloon colors to player colors
         player_color = "red" if balloon.color == RED else "green"
@@ -2433,6 +2454,8 @@ class Game:
             self.sound_manager.play("sound/pop_red_ballon.wav", "balloon")
         else:
             self.sound_manager.play("sound/pop_balloon.wav", "balloon")
+        if match:  # the answer: chime, a firework of gold and purple, the label up big, and "Yes! Seven!"
+            self.celebrate_match(balloon)
          
         # Add special effect for smart balloons
         if isinstance(balloon, SmartBalloon):
@@ -2692,7 +2715,10 @@ class Game:
             ]
         
         if self.learn is not None:
-            instructions[2] = ("Listen! Pop only the number or letter you hear; others cost points"
+            from learning import MATCH_ONLY, MATCH_POINTS
+            instructions[2] = (("Listen! Pop only the number or letter you hear; others cost points"
+                                if MATCH_ONLY else
+                                f"Listen! Any balloon pops; the number or letter you hear is worth {MATCH_POINTS}x")
                                + (" (R repeats it)" if self.learn_hidden else ""))
         if self.superpop:
             instructions[3] = f"Hit a star for Super pop: {SUPERPOP_SECONDS} s of popping everything around each hit"

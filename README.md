@@ -118,10 +118,12 @@ Three option rows sit under the game modes on the first menu, and work with ever
 
 - **Learn** (`Off`, `1-9`, `abc`, `ABC`, `Mix`; or `python main.py --learn numbers|lower|upper|mix`): every
   balloon carries a number or letter. Every 30 seconds a voice names one ("Find seven!", "Find lowercase bee!",
-  "Find capital bee!") and only those balloons pop. About half the balloons carry the answer and the rest
+  "Find capital bee!"). Every balloon pops, but those carry 5 times the points, with a chime, a firework and
+  the voice saying it back ("Yes! Seven!"); `MATCH_ONLY = True` in `learning.py` brings back the stricter rule
+  where only those pop. About half the balloons carry the answer and the rest
   anything else from the set. A balloon keeps its label until it leaves the screen; after the answer changes,
-  new balloons carry it more often until about half of those on screen do. Hitting a different one pushes it
-  away, costs points, and the voice says what it was ("That's three. Find seven!"). The voice repeats the answer
+  new balloons carry it more often until about half of those on screen do. With `MATCH_ONLY`, hitting a
+  different one pushes it away, costs points, and the voice says what it was ("That's three. Find seven!"). The voice repeats the answer
   every 10 seconds, and `R` repeats it at any time. Labels are underlined so 6/9, b/q and d/p read the right
   way up. `Mix` leaves out letters that look the same in both cases (c, o, s, u, v, w, x, z) and l/I. The voice
   is Windows' built-in one (`say` on macOS, `espeak` on Linux). Timing and odds are at the top of `learning.py`.

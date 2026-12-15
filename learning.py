@@ -45,6 +45,9 @@ WRONG_TALK_GAP = 2.5      # seconds: at most one "That's a 3" per this long
 MAX_TARGET_CHANCE = 0.85  # most often a new balloon gets the answer while the screen catches up
 MAX_PENALTY_RATIO = 3.0   # cap on p / (1 - p) (reached when 3 in 4 balloons on screen are right)
 WRONG_HIT_GAP = 1.0       # seconds before the same balloon can cost points again
+MATCH_ONLY = False        # True: only the answer pops and others cost points (the first version);
+                          # False: every balloon pops, and the answer is worth MATCH_POINTS times as much
+MATCH_POINTS = 5
 
 NUMBER_WORDS = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five",
                 "6": "six", "7": "seven", "8": "eight", "9": "nine"}
@@ -224,7 +227,16 @@ class LearnRounds:
         balloon.set_label(self.pick_label(balloons), draw_label)
 
     def accepts(self, balloon):
-        return getattr(balloon, "label", None) in (None, self.target)
+        """May a hit pop this balloon? Every balloon, unless MATCH_ONLY."""
+        return not MATCH_ONLY or getattr(balloon, "label", None) in (None, self.target)
+
+    def is_match(self, balloon):
+        """The balloon carries this round's answer."""
+        return self.target is not None and getattr(balloon, "label", None) == self.target
+
+    def cheer(self):
+        """Say the answer back after it was popped ("Yes! Seven!")."""
+        self.speaker.say(f"Yes! {spoken(self.target).capitalize()}!", interrupt=True)
 
     # ---- rounds
     def start(self, game):
@@ -295,7 +307,8 @@ class LearnRounds:
         panel.fill((255, 255, 255, 215))
         surface.blit(panel, box)
         pygame.draw.rect(surface, (120, 45, 175), box, 4, border_radius=16)
-        title = self.font.render("Listen!" if self.hidden else "Pop only", True, (120, 45, 175))
+        title = self.font.render("Listen!" if self.hidden else ("Pop only" if MATCH_ONLY else "Find"), True,
+                                 (120, 45, 175))
         surface.blit(title, title.get_rect(midtop=(box.centerx, box.top + 10)))
         if self.hidden:
             _draw_speaker_icon(surface, box.centerx, box.top + 105)
