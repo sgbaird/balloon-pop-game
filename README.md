@@ -88,6 +88,16 @@ Balloons get progressively faster and more numerous over time. How long can you 
 ### Cooperative
 Work together to reach a target score before time runs out.
 
+## Christmas theme
+
+Run `python main.py --theme christmas` (or set `BALLOON_THEME=christmas`) for
+Santa and Santa hat, ornament, heart, and present balloons, plus Santa's sleigh
+and reindeer flying across the screen. These are visual skins: balloons retain
+their normal scoring and hit areas; the sleigh is decorative. The theme works
+with the learning and Super pop options and `--ball beach --beach-mode bounce4`.
+The artwork uses pale fills and coloured outlines for the punch-balloon detector;
+check detection on your own projector and camera before playing.
+
 ## Halloween theme
 
 `python main.py --theme halloween` (or `BALLOON_THEME=halloween`) adds, on top of any mode:
