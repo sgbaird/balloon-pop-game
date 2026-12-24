@@ -896,7 +896,7 @@ class Balloon(pygame.sprite.Sprite):
             )
         
 
-        self.tint = random.choice(list(PUNCH_RGB)) if BALLOON_SKIN is pale_balloon_skin else None
+        self.tint = random.choice(list(PUNCH_RGB)) if beach_mode() == "bounce4" and theme() != "halloween" else None
         if BALLOON_SKIN is not None:
             self.image = BALLOON_SKIN(PUNCH_RGB[self.tint] if self.tint else color, balloon_type, BALLOON_SIZE)
             if balloon_type == "bonus":
@@ -970,7 +970,7 @@ class Balloon(pygame.sprite.Sprite):
         self.rect.bottom = GROUND_Y  # sits on the grass line (never inside the ground) and grows from there
         self.grow = 0                # frames since it appeared (SPAWN_GROW_FRAMES to full size)
         # bounce4: hover in reach (see DRIFT_TOP) instead of rising straight off the screen
-        self.drift = BALLOON_SKIN is pale_balloon_skin
+        self.drift = beach_mode() == "bounce4" and theme() != "halloween"
         self.hover_y = random.uniform(DRIFT_TOP, GROUND_Y - BALLOON_SIZE * 0.75)
         self.hover = 0
         self.leaving = False
@@ -1640,6 +1640,11 @@ class Game:
             global BALLOON_SKIN
             self.halloween = HalloweenLayer()
             BALLOON_SKIN = balloon_skin
+        self.christmas = None
+        if theme() == "christmas":
+            from christmas import ChristmasLayer, balloon_skin as christmas_skin
+            self.christmas = ChristmasLayer(WIDTH)
+            BALLOON_SKIN = christmas_skin
         try:
             if self.halloween is not None:
                 raise FileNotFoundError("Halloween theme: game music off")
@@ -2293,6 +2298,8 @@ class Game:
         return True
 
     def update(self):
+        if self.christmas is not None:
+            self.christmas.update(self.game_state)
         if self.halloween is not None:
             self.halloween.update(self.game_state)
         # Process events from the camera thread
@@ -3375,6 +3382,8 @@ class Game:
             self.Draw_Game_Over_Screen(surface)
         if self.halloween is not None:
             self.halloween.draw_front(surface, self.game_state)
+        if self.christmas is not None:
+            self.christmas.draw(surface, self.game_state)
 
     def nudge_nearby_balloons(self, x, y, ball_radius):
         """Push balloons near (x, y) away from it with a twirl and a sound; stronger the closer the miss."""
